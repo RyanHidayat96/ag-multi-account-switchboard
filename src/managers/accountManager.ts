@@ -208,22 +208,45 @@ export class AccountManager {
         }
     }
 
+    hasAccount(email: string): boolean {
+        const norm = (email || '').toLowerCase();
+        return this.accounts.some(a => (a.email || '').toLowerCase() === norm);
+    }
+
     // --- DRY Helpers ---
 
     /**
      * Create or update an account with fresh tokens.
-     * Shared by addAccount (OAuth flow) and addAccountByToken (paste flow).
+     * Shared by addAccount (OAuth flow), addAccountByToken (paste flow),
+     * and auto-capture flows (active account preservation).
      */
-    private async upsertAccount(
+    async upsertAccount(
         email: string,
         name: string | undefined,
-        tokens: { access_token: string; refresh_token: string; expires_in: number },
+        tokens: { access_token: string; refresh_token: string; expires_in?: number; expiry_timestamp?: number },
+        showToast = true,
     ): Promise<void> {
-        const existing = this.accounts.find(a => a.email === email);
+        const normEmail = (email || '').toLowerCase();
+        const existing = this.accounts.find(a => (a.email || '').toLowerCase() === normEmail);
+
+        const expiry_timestamp = tokens.expiry_timestamp ?? (Math.floor(Date.now() / 1000) + (tokens.expires_in || 3600));
+        const storedTokens: StoredTokens = {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expiry_timestamp,
+        };
+        const targetEmail = existing ? existing.email : email;
+        await this.context.secrets.store(SECRETS_PREFIX + targetEmail, JSON.stringify(storedTokens));
 
         if (existing) {
-            await this.storeTokens(email, tokens);
-            vscode.window.showInformationMessage(`✅ Token refreshed for ${email}`);
+            if (name && existing.name !== name && name !== email) {
+                existing.name = name;
+                await this.context.globalState.update(ACCOUNTS_LIST_KEY, this.accounts);
+            }
+            if (showToast) {
+                vscode.window.showInformationMessage(`✅ Token refreshed for ${existing.email}`);
+            }
+            log.info(`Account tokens updated: ${existing.email}`);
         } else {
             const account: TrackedAccount = {
                 id: crypto.randomBytes(8).toString('hex'),
@@ -233,8 +256,10 @@ export class AccountManager {
             };
             this.accounts.push(account);
             await this.context.globalState.update(ACCOUNTS_LIST_KEY, this.accounts);
-            await this.storeTokens(account.email, tokens);
-            vscode.window.showInformationMessage(`✅ Account added: ${email}`);
+            if (showToast) {
+                vscode.window.showInformationMessage(`✅ Account saved: ${email}`);
+            }
+            log.info(`Account automatically tracked: ${email}`);
         }
 
         this._onDidChange.fire();

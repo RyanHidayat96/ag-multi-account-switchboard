@@ -14,6 +14,7 @@ import { StatusBarService } from '../services/statusBar';
 import { ContextDetailPanel } from '../providers/contextDetailPanel';
 import { UsageStatsPanel } from '../providers/usageStatsPanel';
 import { EmailResolver } from '../services/emailResolver';
+import { ActiveAccountCapturer } from '../services/activeAccountCapturer';
 
 import { QuotaViewProvider } from '../providers/quotaViewProvider';
 import { createLogger } from '../utils/logger';
@@ -23,6 +24,7 @@ const log = createLogger('QuotaManager');
 export class QuotaManager {
     private readonly statusBar: StatusBarService;
     private readonly emailResolver = new EmailResolver();
+    private readonly activeAccountCapturer = new ActiveAccountCapturer();
     private lastLocalData: LocalQuotaData | null = null;
     private lastTrackedQuotas: AccountQuota[] = [];
     private viewProvider: QuotaViewProvider | null = null;
@@ -395,6 +397,13 @@ export class QuotaManager {
             const activeEmail = activeEmailHint ?? await this.getActiveEmail();
             this.lastActiveEmail = activeEmail;
 
+            // Auto-persist active IDE account if not already tracked
+            if (activeEmail && !this.accountManager.hasAccount(activeEmail)) {
+                this.ensureActiveAccountSaved(activeEmail).catch(err => {
+                    log.warn('Auto-save active account background error:', err?.message || err);
+                });
+            }
+
             log.info(`refresh: ${Date.now() - startTime}ms local=${!!localResult} tracked=${trackedResult.length}`);
 
             if (localResult) {
@@ -550,6 +559,13 @@ export class QuotaManager {
         this.switchController = new AbortController();
 
         try {
+            // Pre-switch safety net: ensure previous active account is saved before switching away!
+            const currentEmail = (await this.getActiveEmail()) || this.lastLocalData?.userStatus?.email || '';
+            if (currentEmail && currentEmail.toLowerCase() !== account.email.toLowerCase()) {
+                log.info(`Saving previous active account ${currentEmail} before switching to ${account.email}`);
+                await this.ensureActiveAccountSaved(currentEmail);
+            }
+
             const result = await this.switchService.switchAccount({
                 email: account.email, name: account.name, accessToken: tokens.access_token,
                 refreshToken: tokens.refresh_token, expiryTimestamp: tokens.expiry_timestamp,
@@ -655,6 +671,41 @@ export class QuotaManager {
             return 'file_' + uri.path.replace(/\//g, '_').replace(/^_/, '').replace(/-/g, '_');
         }
         return uri.toString().replace(/[/:\-]/g, '_');
+    }
+
+    /**
+     * Safety net: capture and save the active account before switching away,
+     * or during periodic refresh if an active account is discovered that isn't yet tracked.
+     */
+    async ensureActiveAccountSaved(activeEmail: string): Promise<boolean> {
+        try {
+            const normEmail = (activeEmail || '').toLowerCase();
+            if (!normEmail) return false;
+
+            const currentName = this.lastLocalData?.userStatus?.name;
+            const captured = await this.activeAccountCapturer.capture(normEmail, currentName);
+
+            if (captured && captured.refreshToken) {
+                await this.accountManager.upsertAccount(
+                    captured.email,
+                    captured.name,
+                    {
+                        access_token: captured.accessToken,
+                        refresh_token: captured.refreshToken,
+                        expiry_timestamp: captured.expiryDateSeconds,
+                    },
+                    false, // silent auto-save
+                );
+                log.info(`Active account successfully persisted to tracked accounts: ${captured.email}`);
+                return true;
+            } else {
+                log.warn(`Could not capture valid refresh token for active account: ${activeEmail}`);
+                return false;
+            }
+        } catch (e: any) {
+            log.warn('ensureActiveAccountSaved error:', e?.message || e);
+            return false;
+        }
     }
 
     /** Delegate to EmailResolver */

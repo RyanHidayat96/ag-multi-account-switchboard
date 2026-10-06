@@ -27,7 +27,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // --- Boot managers ---
     const accountManager = new AccountManager(context);
-    accountManager.initialize();
+    await accountManager.initialize();
 
     const quotaManager = new QuotaManager(context, accountManager);
 

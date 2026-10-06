@@ -179,6 +179,7 @@ export interface ClientModelConfig {
 /** Local LS GetUserStatus response shape */
 export interface LocalQuotaData {
     userStatus?: {
+        name?: string;
         email?: string;
         cascadeModelConfigData?: {
             clientModelConfigs?: ClientModelConfig[];

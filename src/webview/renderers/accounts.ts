@@ -67,10 +67,13 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
         const dotCls = a.isError ? 'x' : dotClass(minPct);
         const openCls = wasOpen ? ' open' : '';
 
-        // Action buttons: only for tracked (non-local) accounts
+        // Action buttons: only for tracked accounts
+        const switchBtn = !a.isActive
+            ? '<button class="acct-switch" title="Switch IDE to this account" data-action="switch-account" data-id="' + a.trackingId + '">' + SWITCH_SVG + '</button>'
+            : '';
         const actionBtns = a.trackingId
             ? '<div class="acct-actions">'
-              + '<button class="acct-switch" title="Switch IDE to this account" data-action="switch-account" data-id="' + a.trackingId + '">' + SWITCH_SVG + '</button>'
+              + switchBtn
               + '<button class="acct-key" title="Copy Token" data-action="copy-token" data-id="' + a.trackingId + '">' + KEY_SVG + '</button>'
               + '<button class="acct-del" title="Remove" data-action="remove-account" data-id="' + a.trackingId + '">' + TRASH_SVG + '</button>'
               + '</div>'

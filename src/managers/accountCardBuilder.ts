@@ -96,8 +96,14 @@ export function buildAccountCards(
             switchActive
         );
 
+        const matchingTracked = trackedQuotas.find(
+            t => (t.account.email || '').toLowerCase() === localEmail
+        );
+
         cards.push({
             email: status.email || 'active-local',
+            name: matchingTracked?.account.name || status.name,
+            trackingId: matchingTracked?.account.id,
             isActive: !activeEmail || activeEmail === localEmail,
             isTransitioning,
             pendingEmail: isTransitioning ? activeEmailRaw : undefined,

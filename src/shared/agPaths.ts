@@ -9,6 +9,7 @@
 
 import * as path from 'path';
 import * as os from 'os';
+import * as fs from 'fs';
 
 // ─── Platform Flags ──────────────────────────────────────────────────
 export const isMac = process.platform === 'darwin';
@@ -17,13 +18,20 @@ export const isWindows = process.platform === 'win32';
 
 // ─── Antigravity Application Paths ───────────────────────────────────
 
+function resolveWindowsStateDb(): string {
+    const appData = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
+    const idePath = path.join(appData, 'Antigravity IDE', 'User', 'globalStorage', 'state.vscdb');
+    if (fs.existsSync(idePath)) return idePath;
+    return path.join(appData, 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
+}
+
 /** Path to Antigravity's local state SQLite DB (conversation index, active account, etc.) */
 export const STATE_DB_PATH = isMac
     ? path.join(os.homedir(), 'Library', 'Application Support', 'Antigravity', 'User', 'globalStorage', 'state.vscdb')
     : isLinux
         ? path.join(os.homedir(), '.config', 'Antigravity', 'User', 'globalStorage', 'state.vscdb')
         : isWindows
-            ? path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'User', 'globalStorage', 'state.vscdb')
+            ? resolveWindowsStateDb()
             : '';
 
 /** Directory containing conversation .pb protobuf files */
@@ -44,6 +52,7 @@ export const LS_CERT_PATHS: string[] = isMac
         ]
         : isWindows
             ? [
+                path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Antigravity IDE', 'resources', 'app', 'extensions', 'antigravity', 'dist', 'languageServer', 'cert.pem'),
                 path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Antigravity', 'resources', 'app', 'extensions', 'antigravity', 'dist', 'languageServer', 'cert.pem'),
             ]
             : [];
@@ -71,7 +80,10 @@ const AG_APP_ROOT_CANDIDATES: string[] = isMac
             path.join(os.homedir(), '.local', 'share', 'antigravity', 'resources', 'app'),
         ]
         : isWindows
-            ? [path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Antigravity', 'resources', 'app')]
+            ? [
+                path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Antigravity IDE', 'resources', 'app'),
+                path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Antigravity', 'resources', 'app'),
+            ]
             : [];
 
 let _sqlite3Cache: any = undefined; // undefined = not tried, null = failed, object = module
