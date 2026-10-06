@@ -358,40 +358,42 @@ export class AccountSwitchService {
             }
 
             pollCount++;
-            try {
-                const body = await callLSEndpoint(ls, `${LS_SERVICE_PATH}/GetUserStatus`, ca);
-                const userStatus = body ? extractField(body, 1) : null;
+            for (const currentLs of lsProcesses) {
+                try {
+                    const body = await callLSEndpoint(currentLs, `${LS_SERVICE_PATH}/GetUserStatus`, ca);
+                    const userStatus = body ? extractField(body, 1) : null;
 
-                // ── FORENSIC: log every poll iteration ──
-                const elapsed = Date.now() - start;
-                const lsEmail = userStatus ? extractStringField(userStatus, 7) : '';
-                log.info(`FORENSIC poll#${pollCount} @${elapsed}ms: bodyLen=${body?.length ?? 0} statusLen=${userStatus?.length ?? 0} email=${lsEmail || '(empty)'} target=${targetEmail} matched=${emailMatched}`);
+                    // ── FORENSIC: log every poll iteration ──
+                    const elapsed = Date.now() - start;
+                    const lsEmail = userStatus ? extractStringField(userStatus, 7) : '';
+                    log.info(`FORENSIC poll#${pollCount} port=${currentLs.port} @${elapsed}ms: bodyLen=${body?.length ?? 0} statusLen=${userStatus?.length ?? 0} email=${lsEmail || '(empty)'} target=${targetEmail} matched=${emailMatched}`);
 
-                // Guard: skip if no useful status, already matched, or wrong email
-                if (!userStatus || userStatus.length <= 5 || emailMatched) continue;
-                if (!lsEmail || lsEmail.toLowerCase() !== targetNorm) continue;
+                    // Guard: skip if no useful status, already matched, or wrong email
+                    if (!userStatus || userStatus.length <= 5 || emailMatched) continue;
+                    if (!lsEmail || lsEmail.toLowerCase() !== targetNorm) continue;
 
-                emailMatched = true;
-                log.info(`FORENSIC EMAIL_MATCH @${elapsed}ms: statusLen=${userStatus.length}B — THIS is pushed to USS`);
+                    emailMatched = true;
+                    log.info(`FORENSIC EMAIL_MATCH on port=${currentLs.port} @${elapsed}ms: statusLen=${userStatus.length}B — THIS is pushed to USS`);
 
-                await this.pushUserStatusToUSS(uss, userStatus);
-                await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
+                    await this.pushUserStatusToUSS(uss, userStatus);
+                    await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
 
-                // Continue USS stabilization in background (profile pic, data growth)
-                this.stabilizeUSS(uss, ls, ca, generation, userStatus.length, intervalMs, maxWaitMs - (Date.now() - start))
-                    .catch(err => log.warn('USS stabilization error:', err?.message));
+                    // Continue USS stabilization in background (profile pic, data growth)
+                    this.stabilizeUSS(uss, currentLs, ca, generation, userStatus.length, intervalMs, maxWaitMs - (Date.now() - start))
+                        .catch(err => log.warn('USS stabilization error:', err?.message));
 
-                return { confirmed: true };
-            } catch (e: any) {
-                const msg = e?.message || '';
-                log.info(`FORENSIC poll#${pollCount} ERROR: ${msg}`);
-                // CSRF token regenerated after registerGdmUser — re-discover endpoints
-                if (msg.includes('401') || msg.includes('CSRF') || msg.includes('unauthenticated')) {
-                    log.info('Poll: CSRF invalid, re-discovering LS endpoints');
-                    lsProcesses = await findLSEndpoints();
-                    if (lsProcesses.length > 0) ls = lsProcesses[0];
-                } else {
-                    log.warn('UserStatus poll iteration failed:', msg);
+                    return { confirmed: true };
+                } catch (e: any) {
+                    const msg = e?.message || '';
+                    log.info(`FORENSIC poll#${pollCount} port=${currentLs.port} ERROR: ${msg}`);
+                    // CSRF token regenerated after registerGdmUser — re-discover endpoints
+                    if (msg.includes('401') || msg.includes('CSRF') || msg.includes('unauthenticated')) {
+                        log.info('Poll: CSRF invalid, re-discovering LS endpoints');
+                        lsProcesses = await findLSEndpoints();
+                        break;
+                    } else {
+                        log.warn(`UserStatus poll iteration on port=${currentLs.port} failed:`, msg);
+                    }
                 }
             }
 
@@ -492,7 +494,7 @@ export class AccountSwitchService {
         const json = JSON.stringify({ name, apiKey, email, userStatusProtoBinaryBase64: proto.toString('base64') });
 
         const hexValue = Buffer.from(json, 'utf-8').toString('hex');
-        const sql = `UPDATE ItemTable SET value = CAST(X'${hexValue}' AS TEXT) WHERE key = 'antigravityAuthStatus';`;
+        const sql = `INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('antigravityAuthStatus', CAST(X'${hexValue}' AS TEXT));`;
 
         dbExec(sql).catch(err => log.warn('Legacy DB write failed:', err?.message));
     }

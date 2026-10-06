@@ -58,37 +58,246 @@ export interface LsEndpoint {
     csrf: string;
     /** workspace_id from LS process args — used to match the active workspace */
     wsId?: string;
+    protocol?: 'http' | 'https';
+    pid?: string;
+}
+
+export interface LsCandidate {
+    pid: string;
+    csrfToken: string;
+    wsId?: string;
+    httpsPort?: number;
+}
+
+/**
+ * Discover running Language Server candidate processes.
+ * Cross-platform: PowerShell (+ wmic fallback) on Windows, ps on Unix.
+ */
+export async function findCandidates(): Promise<LsCandidate[]> {
+    if (isWindows) {
+        const ps = `powershell -NoProfile -Command "Get-WmiObject Win32_Process | Where-Object { $_.CommandLine -like '*${LS_PROCESS_GREP}*' } | ForEach-Object { ($_.ProcessId.ToString() + '|||' + $_.CommandLine) }"`;
+        const wmic = `wmic process where "CommandLine like '%${LS_PROCESS_GREP}%'" get ProcessId,CommandLine /format:csv 2>nul`;
+        let rawLines: string[] = [];
+        try {
+            const { stdout } = await execAsync(ps, { timeout: PROCESS_EXEC_TIMEOUT_MS });
+            rawLines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
+        } catch {
+            try {
+                const { stdout } = await execAsync(wmic, { timeout: WMIC_EXEC_TIMEOUT_MS });
+                const csvLines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
+                for (const line of csvLines.slice(1)) {
+                    const cols = line.split(',');
+                    if (cols.length >= 3) {
+                        const pid = cols[cols.length - 1].trim();
+                        const cmdLine = cols.slice(1, -1).join(',').trim();
+                        rawLines.push(`${pid}|||${cmdLine}`);
+                    }
+                }
+            } catch {
+                return [];
+            }
+        }
+        return rawLines.flatMap(line => {
+            const sepIdx = line.indexOf('|||');
+            let pid = '0';
+            let cmdLine = line;
+            if (sepIdx > 0) {
+                const maybePid = line.substring(0, sepIdx).trim();
+                if (/^\d+$/.test(maybePid)) {
+                    pid = maybePid;
+                    cmdLine = line.substring(sepIdx + 3);
+                }
+            }
+            const csrf = cmdLine.match(CSRF_TOKEN_RE)?.[1];
+            if (!csrf) return [];
+            const wsId = cmdLine.match(/--workspace_id[\s=]+(\S+)/)?.[1];
+            const httpsPortMatch = cmdLine.match(/--https_server_port[\s=]+(\d+)/);
+            return [{
+                pid,
+                csrfToken: csrf,
+                wsId,
+                httpsPort: httpsPortMatch ? parseInt(httpsPortMatch[1], 10) : undefined,
+            }];
+        });
+    } else {
+        try {
+            const { stdout } = await execAsync(
+                `ps -A -ww -o pid,args | grep "${LS_PROCESS_GREP}" | grep -v grep`,
+                { timeout: LSOF_EXEC_TIMEOUT_MS },
+            );
+            const candidates: LsCandidate[] = [];
+            for (const line of stdout.split('\n')) {
+                if (!line.trim()) continue;
+                const pidMatch = line.trim().match(/^(\d+)\s/);
+                if (!pidMatch) continue;
+                const tokenMatch = line.match(CSRF_TOKEN_RE);
+                if (!tokenMatch) continue;
+                const wsMatch = line.match(/--workspace_id\s+(\S+)/);
+                const httpsPortMatch = line.match(/--https_server_port\s+(\d+)/);
+                candidates.push({
+                    pid: pidMatch[1],
+                    csrfToken: tokenMatch[1],
+                    wsId: wsMatch?.[1],
+                    httpsPort: httpsPortMatch ? parseInt(httpsPortMatch[1], 10) : undefined,
+                });
+            }
+            return candidates;
+        } catch {
+            return [];
+        }
+    }
+}
+
+/**
+ * Get map of PID -> listening TCP ports across all running processes.
+ * Executes netstat/lsof only once for maximum performance (~30ms).
+ */
+export async function getListeningPortsMap(): Promise<Map<string, number[]>> {
+    const map = new Map<string, number[]>();
+    try {
+        if (isWindows) {
+            const { stdout } = await execAsync(`netstat -ano -p TCP 2>nul`, { timeout: PROCESS_EXEC_TIMEOUT_MS });
+            for (const line of stdout.split('\n')) {
+                if (!line.includes('LISTENING')) continue;
+                const parts = line.trim().split(/\s+/);
+                const pid = parts[parts.length - 1];
+                const portMatch = parts[1]?.match(/:(\d+)$/);
+                if (pid && portMatch) {
+                    const port = parseInt(portMatch[1], 10);
+                    if (!map.has(pid)) map.set(pid, []);
+                    map.get(pid)!.push(port);
+                }
+            }
+        } else {
+            const { stdout } = await execAsync(`lsof -Pan -i TCP -sTCP:LISTEN 2>/dev/null`, { timeout: LSOF_EXEC_TIMEOUT_MS });
+            for (const line of stdout.split('\n')) {
+                const parts = line.trim().split(/\s+/);
+                if (parts.length >= 9) {
+                    const pid = parts[1];
+                    const name = parts[parts.length - 2] || parts[parts.length - 1];
+                    const portMatch = name.match(/:(\d+)$/);
+                    if (pid && portMatch) {
+                        const port = parseInt(portMatch[1], 10);
+                        if (!map.has(pid)) map.set(pid, []);
+                        map.get(pid)!.push(port);
+                    }
+                }
+            }
+        }
+    } catch {}
+    return map;
+}
+
+/**
+ * Fast probe to test whether a listening port speaks HTTPS or HTTP ConnectRPC.
+ */
+export async function probePortProtocol(port: number, csrfToken: string): Promise<'https' | 'http' | null> {
+    const isHttps = await new Promise<boolean>((resolve) => {
+        const req = https.request({
+            hostname: '127.0.0.1',
+            port,
+            path: `${LS_SERVICE_PATH}/GetUserStatus`,
+            method: 'POST',
+            rejectUnauthorized: false,
+            headers: {
+                'Content-Type': 'application/proto',
+                'Connect-Protocol-Version': '1',
+                'x-codeium-csrf-token': csrfToken,
+                'Content-Length': '0',
+            },
+            timeout: 800,
+        }, res => resolve(res.statusCode === 200));
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => { req.destroy(); resolve(false); });
+        req.end();
+    });
+    if (isHttps) return 'https';
+
+    const isHttp = await new Promise<boolean>((resolve) => {
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: `${LS_SERVICE_PATH}/GetUserStatus`,
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/proto',
+                'Connect-Protocol-Version': '1',
+                'x-codeium-csrf-token': csrfToken,
+                'Content-Length': '0',
+            },
+            timeout: 800,
+        }, res => resolve(res.statusCode === 200));
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => { req.destroy(); resolve(false); });
+        req.end();
+    });
+    if (isHttp) return 'http';
+
+    return null;
 }
 
 // ==================== Process Discovery ====================
 
 /**
- * Find active Language Server processes and extract their HTTPS port + CSRF token
- * directly from process arguments (--https_server_port, --csrf_token).
- *
- * Cross-platform: ps on macOS/Linux, wmic on Windows.
- * Returns an empty array (never throws) so callers can safely ignore LS absence.
+ * Find active Language Server processes and extract their HTTPS port + CSRF token.
+ * Checks CLI args for --https_server_port, and dynamically resolves/probes
+ * listening ports when CLI args omit the port (standard on Antigravity IDE Windows).
  */
 export async function findLSEndpoints(): Promise<LsEndpoint[]> {
     try {
-        let lines: string[];
-        if (isWindows) {
-            lines = await getWindowsProcessLines(LS_PROCESS_GREP);
-        } else {
-            const { stdout } = await execAsync(
-                `ps -A -ww -o args | grep "${LS_PROCESS_GREP}" | grep -v grep`,
-                { timeout: LSOF_EXEC_TIMEOUT_MS },
-            );
-            lines = stdout.trim().split('\n').filter(Boolean);
+        const candidates = await findCandidates();
+        if (candidates.length === 0) return [];
+
+        const portMap = await getListeningPortsMap();
+        const endpoints: LsEndpoint[] = [];
+
+        for (const cand of candidates) {
+            if (cand.httpsPort) {
+                endpoints.push({
+                    port: cand.httpsPort,
+                    csrf: cand.csrfToken,
+                    wsId: cand.wsId,
+                    protocol: 'https',
+                    pid: cand.pid,
+                });
+                continue;
+            }
+
+            const candidatePorts = portMap.get(cand.pid) || [];
+            let foundHttps: LsEndpoint | null = null;
+            let foundHttp: LsEndpoint | null = null;
+
+            for (const port of candidatePorts) {
+                const proto = await probePortProtocol(port, cand.csrfToken);
+                if (proto === 'https') {
+                    foundHttps = {
+                        port,
+                        csrf: cand.csrfToken,
+                        wsId: cand.wsId,
+                        protocol: 'https',
+                        pid: cand.pid,
+                    };
+                    break; // Prioritize HTTPS
+                } else if (proto === 'http' && !foundHttp) {
+                    foundHttp = {
+                        port,
+                        csrf: cand.csrfToken,
+                        wsId: cand.wsId,
+                        protocol: 'http',
+                        pid: cand.pid,
+                    };
+                }
+            }
+
+            if (foundHttps) {
+                endpoints.push(foundHttps);
+            } else if (foundHttp) {
+                endpoints.push(foundHttp);
+            }
         }
 
-        return lines.flatMap(line => {
-            const port = line.match(/--https_server_port[=\s]+(\d+)/)?.[1];
-            const csrf = line.match(CSRF_TOKEN_RE)?.[1];
-            const wsId = line.match(/--workspace_id[=\s]+(\S+)/)?.[1];
-            return port && csrf ? [{ port: +port, csrf, wsId }] : [];
-        });
-    } catch { /* expected: JSON parse failure — raw text response */
+        return endpoints;
+    } catch {
         return [];
     }
 }
@@ -120,11 +329,12 @@ export function loadLSCert(): Buffer | undefined {
 
 /**
  * Make a ConnectRPC-style POST to a Language Server endpoint.
+ * Supports both HTTPS and HTTP endpoints.
  *
- * @param ls       - Endpoint info (port + CSRF token)
+ * @param ls       - Endpoint info (port + CSRF token + optional protocol)
  * @param endpoint - Full gRPC path, e.g.
  *                   '/exa.language_server_pb.LanguageServerService/RegisterGdmUser'
- * @param ca       - Optional CA cert.  If omitted TLS verification is skipped.
+ * @param ca       - Optional CA cert. If omitted TLS verification is skipped.
  */
 export function callLSEndpoint(
     ls: LsEndpoint,
@@ -132,9 +342,11 @@ export function callLSEndpoint(
     ca?: Buffer,
 ): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-        const req = https.request(
+        const isHttp = ls.protocol === 'http';
+        const client = isHttp ? http : https;
+        const req = client.request(
             {
-                hostname: 'localhost',
+                hostname: '127.0.0.1',
                 port: ls.port,
                 path: endpoint,
                 method: 'POST',
@@ -144,7 +356,7 @@ export function callLSEndpoint(
                     'x-codeium-csrf-token': ls.csrf,
                     'Content-Length': '0',
                 },
-                ...(ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false }),
+                ...(isHttp ? {} : (ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: false })),
             },
             async (res) => {
                 try {

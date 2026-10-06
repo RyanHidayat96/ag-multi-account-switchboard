@@ -576,7 +576,7 @@ export class QuotaManager {
 
                 try {
                     this.cachedServer = null;
-                    const serverInfo = await this.resolveServer();
+                    const serverInfo = await this.resolveServer(true);
                     if (!serverInfo) throw new Error('no server');
                     const localData = await this.serverDiscovery.fetchLocalQuota(serverInfo).catch(() => null);
                     if (localData) {
@@ -590,10 +590,12 @@ export class QuotaManager {
                 this.pushCachedData();
                 setTimeout(() => this.refresh(), QuotaManager.POST_SWITCH_REFRESH_DELAY);
             } else {
-                // USS state was set but LS unavailable — will recover on next LS restart
+                // USS state was set but LS confirmation timed out
                 log.warn(`switchAccount: unconfirmed for ${account.email}`);
                 this.lastActiveEmail = account.email;
                 this.cachedServer = null;
+                this.pushCachedData();
+                setTimeout(() => this.refresh(), QuotaManager.POST_SWITCH_REFRESH_DELAY);
             }
         } finally {
             this.switchController = null;
