@@ -10,6 +10,7 @@ import { createLogger } from '../utils/logger';
 import { dbExec } from '../shared/db';
 import { findLSEndpoints, loadLSCert, callLSEndpoint, LsEndpoint } from '../utils/lsClient';
 import { LS_SERVICE_PATH, RENEWAL_RETRY_DELAY_MS } from '../constants';
+import { applyAccountToHub } from './standaloneAuth';
 
 const log = createLogger('AccountSwitch');
 
@@ -96,6 +97,32 @@ export class AccountSwitchService {
         const generation = this.switchGeneration;
 
         try {
+            // 0. PRE-FLIGHT — verify the credential BEFORE touching any state.
+            //    A revoked refresh_token (Google: invalid_grant) means every write
+            //    below hands the hub dead credentials: the hub 401s, the IDE keeps
+            //    the OLD account, and the UI still says "Switched". Fail loudly.
+            let effectiveAccess = accessToken;
+            let effectiveRefresh = refreshToken;
+            let effectiveExpiry = expiryTimestamp;
+            try {
+                const fresh = await this.authService.refreshAccessToken(refreshToken);
+                effectiveAccess = fresh.access_token;
+                effectiveRefresh = fresh.refresh_token || refreshToken;
+                effectiveExpiry = Math.floor(Date.now() / 1000) + (fresh.expires_in || 3600);
+                log.info(`pre-flight refresh ok (ttl=${fresh.expires_in}s) for ${email}`);
+            } catch (refreshErr: any) {
+                const msg = String(refreshErr?.message || refreshErr);
+                if (/invalid_grant/.test(msg)) {
+                    log.error('pre-flight refresh rejected (invalid_grant):', msg);
+                    vscode.window.showErrorMessage(
+                        `❌ ${email}: token ditolak Google (invalid_grant) — akun ini sudah logout/revoked. ` +
+                        `Hapus lalu Add Account ulang sebelum switch.`,
+                    );
+                    return { confirmed: false };
+                }
+                log.warn('pre-flight refresh failed (non-fatal, using stored token):', msg);
+            }
+
             const uss = getUSS();
             if (!uss) {
                 vscode.window.showErrorMessage('antigravityUnifiedStateSync API not available.');
@@ -106,7 +133,7 @@ export class AccountSwitchService {
             await uss.pushSerializedUpdateIPC(this.buildUserStatusUpdate(name, email));
 
             // 2. Legacy auth status JSON (safe — no SQL injection, async to not block)
-            this.writeAuthStatusToDb(name, email, accessToken);
+            this.writeAuthStatusToDb(name, email, effectiveAccess);
 
             // 3. Set OAuth token — triggers internal uss-oauth subscriber
             //    (but this does NOT call registerGdmUser — see header comment)
@@ -114,9 +141,9 @@ export class AccountSwitchService {
             //    IDE's google-auth-library uses this to decide when to auto-refresh.
             //    A wrong value causes auto-refresh to miss, leading to 401s.
             await uss.OAuthPreferences.setOAuthTokenInfo({
-                accessToken,
-                refreshToken,
-                expiryDateSeconds: expiryTimestamp,
+                accessToken: effectiveAccess,
+                refreshToken: effectiveRefresh,
+                expiryDateSeconds: effectiveExpiry,
                 tokenType: 'Bearer',
                 isGcpTos: false,
             });
@@ -131,28 +158,70 @@ export class AccountSwitchService {
                 log.warn('handleAuthRefresh failed (non-fatal):', e?.message);
             }
 
-            // 5. Readiness Gate — wait for LS to confirm its USS IPC reconnect.
+            // 5. HUB CREDENTIAL SYNC — the step that actually makes the IDE use
+            //    the switched account after the 2.x update.
+            //    The auth provider is now `agy --hub`, which reads
+            //    ~/.gemini/jetski-standalone-oauth-token ONCE at startup and
+            //    ignores USS/registerGdmUser entirely. So: write the file (with a
+            //    non-empty refresh_token) and restart the hub so it re-reads it.
+            //    The IDE respawns the hub itself and republishes daemon/hub_*.json.
+            let hubEmail: string | undefined;
+            try {
+                const hubSync = await applyAccountToHub({
+                    accessToken: effectiveAccess,
+                    refreshToken: effectiveRefresh,
+                    expiryEpochSeconds: effectiveExpiry,
+                    email,
+                });
+                hubEmail = hubSync.email;
+                if (hubSync.scopeMissing) {
+                    // Hard stop: the hub would delete the credential file and log
+                    // the IDE out. Nothing was written, so the previous account
+                    // is still intact.
+                    vscode.window.showErrorMessage(
+                        `Account ${email} cannot be activated: its saved token was granted before ` +
+                        `Antigravity started requiring the "aicode" scope. Remove this account and ` +
+                        `add it again (Add Account) so Google grants the new scope.`,
+                    );
+                    return { confirmed: false };
+                }
+                if (hubSync.error) {
+                    log.warn(`hub sync incomplete: ${hubSync.error}`);
+                } else if (hubSync.hubAbsent) {
+                    log.info('no hub running — token file written, next IDE start uses it');
+                } else {
+                    log.info(`hub synced: restarted=${hubSync.restarted} served=${hubSync.email ?? '?'}`);
+                }
+            } catch (e: any) {
+                log.error('hub sync threw (non-fatal):', e?.message);
+            }
+
+            // 6. Readiness Gate — wait for LS/hub to confirm its USS IPC reconnect.
             //    Returns discovered endpoints so downstream functions don't need
             //    to re-discover (Gate-Once-Pass-Down pattern).
             //    handleAuthRefresh can temporarily kill LS — the gate retries
             //    endpoint discovery inside its loop until LS comes back.
             const { ready, endpoints } = await this.awaitLSReadiness();
 
-            // 6. registerGdmUser — uses gate-provided endpoints (no independent discovery)
+            // 7. registerGdmUser — uses gate-provided endpoints (no independent discovery)
             await this.callRegisterGdmUser(endpoints);
 
-            // 7. Await email confirmation from LS
+            // 8. Await email confirmation from LS
             const result = await this.pollRichUserStatus(uss, generation, email, endpoints);
             if (!result.confirmed) {
                 log.warn('Email confirmation timed out — LS may not have adopted the new email yet');
             }
 
-            // 8. Schedule proactive token renewal before expiry
-            this.scheduleTokenRenewal(refreshToken, expiryTimestamp, email);
+            // 9. Schedule proactive token renewal before expiry
+            this.scheduleTokenRenewal(effectiveRefresh, effectiveExpiry, email);
 
-            // 9. Toast reflects actual state — don't mislead the user
-            if (result.confirmed) {
+            // 10. Toast reflects actual state — don't mislead the user
+            if (result.confirmed || (hubEmail && hubEmail.toLowerCase() === email.toLowerCase())) {
                 vscode.window.showInformationMessage(`✅ Switched to ${email}`);
+            } else if (hubEmail) {
+                vscode.window.showWarningMessage(
+                    `⚠️ Switched to ${email} — hub reports ${hubEmail}`,
+                );
             } else {
                 vscode.window.showWarningMessage(`⚠️ Switching to ${email} — model update may take a moment`);
             }
@@ -197,8 +266,11 @@ export class AccountSwitchService {
      * Execute a single renewal cycle:
      *   1. Refresh the access_token via Google OAuth2
      *   2. Push new token to USS (so main process picks it up)
-     *   3. Call registerGdmUser on all LS (so LS gets fresh credentials)
-     *   4. Re-schedule for the new token's expiry
+     *   3. Rewrite ~/.gemini/jetski-standalone-oauth-token + restart the hub
+     *      (post-2.x the hub holds its credential in memory — without this the
+     *      IDE keeps working until expiry, then returns 401 with no recovery)
+     *   4. Call registerGdmUser on all LS (legacy path, still harmless)
+     *   5. Re-schedule for the new token's expiry
      */
     private async executeRenewal(): Promise<void> {
         if (!this.activeRefreshToken || !this.activeEmail) return;
@@ -221,6 +293,21 @@ export class AccountSwitchService {
                     tokenType: 'Bearer',
                     isGcpTos: false,
                 });
+            }
+
+            // Post-2.x: the hub caches its credential at startup, so a renewal has
+            // to be pushed the same way a switch is (file + restart).
+            try {
+                const hubSync = await applyAccountToHub({
+                    accessToken: refreshed.access_token,
+                    refreshToken: this.activeRefreshToken,
+                    expiryEpochSeconds: newExpiry,
+                    email: this.activeEmail,
+                });
+                if (hubSync.error) log.warn(`hub renewal sync incomplete: ${hubSync.error}`);
+                else log.info(`hub renew synced for ${this.activeEmail} (restarted=${hubSync.restarted})`);
+            } catch (e: any) {
+                log.warn('hub renewal sync threw (non-fatal):', e?.message);
             }
 
             await this.callRegisterGdmUser(await findLSEndpoints());

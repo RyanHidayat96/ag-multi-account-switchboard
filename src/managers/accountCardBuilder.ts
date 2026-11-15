@@ -4,8 +4,35 @@
  */
 
 import { AccountQuota, AccountCard, ModelCard, LocalQuotaData } from '../types';
-import { shortModelName, normalizeModelKey } from '../shared/helpers';
+import { shortModelName, normalizeModelKey, cleanModelDisplayName } from '../shared/helpers';
 import { parseUserTier, parsePlanStatus } from '../utils/lsTypes';
+
+/**
+ * Deduplicate ModelCards by their clean label, keeping the lowest percentage
+ * (bottleneck conservative) and valid resetTime.
+ */
+export function deduplicateModelCards(items: ModelCard[], selectedModels?: string[]): ModelCard[] {
+    const map = new Map<string, ModelCard>();
+    for (const item of items) {
+        const key = item.label;
+        const existing = map.get(key);
+        if (!existing) {
+            map.set(key, { ...item });
+        } else {
+            // If any duplicate was selected in status bar, preserve the selected id
+            if (selectedModels && selectedModels.includes(item.id) && !selectedModels.includes(existing.id)) {
+                existing.id = item.id;
+            }
+            // Bottle-neck conservative: take lowest percentage
+            existing.pct = Math.min(existing.pct, item.pct);
+            // Keep first valid resetTime or whichever is available
+            if (!existing.resetTime && item.resetTime) {
+                existing.resetTime = item.resetTime;
+            }
+        }
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+}
 
 /**
  * Build a normKey → LS label lookup map from local protobuf data.
@@ -14,7 +41,7 @@ import { parseUserTier, parsePlanStatus } from '../utils/lsTypes';
  *
  * Example map entries:
  *   "claudeopus46thinking" → "Claude Opus 4.6 (Thinking)"
- *   "gemini31prohigh"      → "Gemini 3.1 Pro (High)"
+ *   "gemini31prohigh"      → "Gemini 3.1 Pro"
  */
 function buildLabelMap(localData: LocalQuotaData | null): Map<string, string> {
     const map = new Map<string, string>();
@@ -22,8 +49,10 @@ function buildLabelMap(localData: LocalQuotaData | null): Map<string, string> {
     for (const m of configs as any[]) {
         const label = m.label;
         if (!label) continue;
-        // Index by normalized label (for matching against tracked API keys)
-        map.set(normalizeModelKey(label), label);
+        const cleaned = cleanModelDisplayName(label);
+        // Index by both raw normalized and cleaned normalized (for matching against tracked API keys)
+        map.set(normalizeModelKey(label), cleaned);
+        map.set(normalizeModelKey(cleaned), cleaned);
     }
     return map;
 }
@@ -49,8 +78,8 @@ function resolveLabel(apiKey: string, labelMap: Map<string, string>): string {
         }
     }
 
-    // 3. No match → fallback to shortModelName (existing behavior)
-    return shortModelName(apiKey);
+    // 3. No match → fallback to cleanModelDisplayName(shortModelName)
+    return cleanModelDisplayName(shortModelName(apiKey));
 }
 
 export function buildAccountCards(
@@ -74,15 +103,17 @@ export function buildAccountCards(
             .filter((m: any) => m.quotaInfo)
             .sort((a: any, b: any) => (a.label || '').localeCompare(b.label || ''));
 
-        const models: ModelCard[] = rawModels.map((m: any) => ({
+        const unmergedModels: ModelCard[] = rawModels.map((m: any) => ({
             id: m.modelOrAlias?.model || m.label,
-            label: m.label || shortModelName(m.modelOrAlias?.model),
+            label: cleanModelDisplayName(m.label || shortModelName(m.modelOrAlias?.model)),
             pct: m.quotaInfo.remainingFraction !== undefined
                 ? Math.max(0, Math.min(100, Math.round(m.quotaInfo.remainingFraction * 100)))
                 : 0,
             resetTime: m.quotaInfo.resetTime || '',
             isLocal: true,
         }));
+
+        const models = deduplicateModelCards(unmergedModels, selectedModels);
 
         const bottleneckModel = models.length > 0 ? models.reduce((a, b) => a.pct < b.pct ? a : b) : null;
         const userTier = parseUserTier(status.userTier);
@@ -131,13 +162,15 @@ export function buildAccountCards(
         const trackedEmail = (trackedQuota.account.email || '').toLowerCase();
         if (dedupEmail && trackedEmail === dedupEmail) continue;
 
-        const models: ModelCard[] = (trackedQuota.models || []).map(m => ({
+        const unmergedTracked: ModelCard[] = (trackedQuota.models || []).map(m => ({
             id: m.name,
-            label: resolveLabel(m.name, labelMap),
+            label: cleanModelDisplayName(resolveLabel(m.name, labelMap)),
             pct: m.percentage || 0,
             resetTime: m.resetTimeRaw || m.resetTime || '',
             isLocal: false,
         }));
+
+        const models = deduplicateModelCards(unmergedTracked);
 
         const bottleneckModel = models.length > 0 ? models.reduce((a, b) => a.pct < b.pct ? a : b) : null;
 
@@ -151,7 +184,8 @@ export function buildAccountCards(
             tierName: trackedQuota.tierName || trackedQuota.tier || null,
             resetTime: bottleneckModel?.resetTime || '',
             isError: trackedQuota.isError || trackedQuota.isForbidden,
-            errorMessage: trackedQuota.isForbidden ? 'Access forbidden' : (trackedQuota.errorMessage || ''),
+            errorMessage: trackedQuota.errorMessage || (trackedQuota.isForbidden ? 'Access forbidden' : ''),
+            validationUrl: trackedQuota.validationUrl,
             selectedModels: [],
             isLocal: false,
             aiCredits: null,

@@ -4,7 +4,7 @@
  * is done in quotaManager.buildAccountCards() on the extension host side.
  */
 
-import { dotClass, fillClass, timeLeft, shortModelName, shortTierName, fmtNum } from '../../shared/helpers';
+import { dotClass, fillClass, timeLeft, shortModelName, shortTierName, fmtNum, cleanModelDisplayName, escHtml } from '../../shared/helpers';
 
 // SVG icon constants for tracked account action buttons
 const SWITCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="M16 21l4-4-4-4"/><path d="M20 17H4"/></svg>';
@@ -107,9 +107,10 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
             subBlock = '<div class="acct-sub"><span style="color:var(--error)">\u26a0 ' + (a.errorMessage || 'Error') + '</span></div>';
         } else {
             const pinnedLabel = pinnedModels[a.email];
-            const displayModel = pinnedLabel
+            const cleanPinned = cleanModelDisplayName(pinnedLabel);
+            const displayModel = cleanPinned
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                ? (a.models.find((m: any) => m.label === pinnedLabel) || a.bottleneck)
+                ? (a.models.find((m: any) => cleanModelDisplayName(m.label) === cleanPinned) || a.bottleneck)
                 : a.bottleneck;
             if (displayModel) {
                 const bnLabel = displayModel.label || shortModelName(displayModel.id);
@@ -146,7 +147,7 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
                 const fCls = fillClass(m.pct);
                 const mTl = timeLeft(m.resetTime);
                 const acctKey = a.email;
-                const isPinned = pinnedModels[acctKey] === m.label;
+                const isPinned = cleanModelDisplayName(pinnedModels[acctKey]) === cleanModelDisplayName(m.label);
                 const starCls = isPinned ? 'star-btn pinned' : 'star-btn';
                 const starIcon = isPinned ? '\u2605' : '\u2606';
                 const safeModelId = encodeURIComponent(m.label);
@@ -168,7 +169,11 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
                 html += '</div></div>';
             }
         } else if (a.isError) {
-            html += '<div class="acct-err">\u26a0 ' + (a.errorMessage || 'Connection error') + '</div>';
+            html += '<div class="acct-err">\u26a0 ' + escHtml(a.errorMessage || 'Connection error');
+            if (a.validationUrl) {
+                html += '<div style="margin-top:8px;"><button class="btn btn-primary" style="padding:4px 10px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" data-action="open-url" data-url="' + escHtml(a.validationUrl) + '">\u2197 Verify Account in Google</button></div>';
+            }
+            html += '</div>';
         } else {
             html += '<div class="acct-err" style="color:var(--muted)">No quota data available</div>';
         }

@@ -40,6 +40,43 @@ export const CONVERSATIONS_DIR = path.join(os.homedir(), '.gemini', 'antigravity
 /** Directory containing conversation brain data (transcripts, artifacts) */
 export const BRAIN_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
 
+/**
+ * ~/.gemini — Antigravity CLI/hub data root.
+ * Post-2.x the auth provider is `agy.exe --hub`, which reads its credential
+ * from this directory instead of adopting USS state.
+ */
+export const GEMINI_HOME = path.join(os.homedir(), '.gemini');
+
+/** Active hub data dir (`--app_data_dir=antigravity`). */
+export const AG_DATA_DIR = path.join(GEMINI_HOME, 'antigravity');
+
+/**
+ * Hub runtime state: one file per hub instance, `hub_<httpPort>.json`, holding
+ * { pid, httpPort, httpsPort, csrfToken, lsVersion }. Stale files accumulate —
+ * always pick the newest one whose pid is alive.
+ */
+export const HUB_DAEMON_DIR = path.join(AG_DATA_DIR, 'daemon');
+
+/** OAuth credential file the hub reads ONCE at startup. */
+export const STANDALONE_TOKEN_PATH = path.join(GEMINI_HOME, 'jetski-standalone-oauth-token');
+
+/**
+ * Sibling of the credential file. Some hub builds fall back to reading this
+ * when the main file is missing, so the switch service keeps it IN SYNC with
+ * the main file (it is not a rollback slot).
+ */
+export const STANDALONE_TOKEN_BACKUP_PATH = `${STANDALONE_TOKEN_PATH}.bak`;
+
+/** Dedicated rollback copy of the previous credential (never read by the hub). */
+export const STANDALONE_TOKEN_ROLLBACK_PATH = `${STANDALONE_TOKEN_PATH}.rollback.json`;
+
+/**
+ * Regex matching the process that currently owns auth/RPC.
+ * Legacy: language_server_*; post-2.x: `agy --hub`.
+ * (Every match still has to carry `--csrf_token` before it is accepted.)
+ */
+export const LS_PROCESS_REGEX = /language_server|agy(?:\.exe)?\s+--hub|--hub-port=/;
+
 /** Ordered list of candidate cert paths for the local language server */
 export const LS_CERT_PATHS: string[] = isMac
     ? [

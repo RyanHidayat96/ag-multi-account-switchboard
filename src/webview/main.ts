@@ -89,6 +89,7 @@ const ACTIONS: Record<string, (t: HTMLElement) => void> = {
         const banner = document.getElementById('convGuardBanner');
         if (banner) banner.classList.add('hidden');
     },
+    'open-url':             t => vscode.postMessage({ type: 'openUrl', url: t.dataset.url }),
 };
 
 document.addEventListener('click', (e: MouseEvent) => {

@@ -20,11 +20,12 @@ import * as path from 'path';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import {
-    LS_CERT_PATHS, LS_PROCESS_GREP, LS_SERVICE_PATH, CSRF_TOKEN_RE, isWindows,
+    LS_CERT_PATHS, LS_PROCESS_GREP, LS_PROCESS_REGEX, LS_SERVICE_PATH, CSRF_TOKEN_RE, isWindows,
     PROCESS_EXEC_TIMEOUT_MS, WMIC_EXEC_TIMEOUT_MS, LSOF_EXEC_TIMEOUT_MS,
     LS_REQUEST_TIMEOUT_MS, DEFAULT_LS_TIMEOUT_MS,
 } from '../constants';
 import { collectBuffer } from './http';
+import { findLiveHub } from '../services/standaloneAuth';
 
 const execAsync = promisify(exec);
 
@@ -75,7 +76,7 @@ export interface LsCandidate {
  */
 export async function findCandidates(): Promise<LsCandidate[]> {
     if (isWindows) {
-        const ps = `powershell -NoProfile -Command "Get-WmiObject Win32_Process | Where-Object { $_.CommandLine -like '*${LS_PROCESS_GREP}*' } | ForEach-Object { ($_.ProcessId.ToString() + '|||' + $_.CommandLine) }"`;
+        const ps = `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '${LS_PROCESS_REGEX.source}' } | ForEach-Object { ($_.ProcessId.ToString() + '|||' + $_.CommandLine) }"`;
         const wmic = `wmic process where "CommandLine like '%${LS_PROCESS_GREP}%'" get ProcessId,CommandLine /format:csv 2>nul`;
         let rawLines: string[] = [];
         try {
@@ -245,13 +246,33 @@ export async function probePortProtocol(port: number, csrfToken: string): Promis
  */
 export async function findLSEndpoints(): Promise<LsEndpoint[]> {
     try {
-        const candidates = await findCandidates();
-        if (candidates.length === 0) return [];
-
-        const portMap = await getListeningPortsMap();
         const endpoints: LsEndpoint[] = [];
 
+        // ── Post-2.x auth/RPC owner: `agy --hub` ──────────────────────────
+        // The hub publishes its own endpoint in
+        // ~/.gemini/antigravity/daemon/hub_<httpPort>.json (pid + csrf), so no
+        // process scan or port probing is needed. It is authoritative for
+        // auth calls (GetUserStatus / registerGdmUser / poll), hence first.
+        const hub = findLiveHub();
+        if (hub && hub.httpPort > 0) {
+            endpoints.push({
+                port: hub.httpPort,
+                csrf: hub.csrfToken,
+                protocol: 'http',
+                pid: String(hub.pid),
+            });
+        }
+        const hubPid = hub ? String(hub.pid) : undefined;
+
+        const candidates = await findCandidates();
+        if (candidates.length === 0) return endpoints;
+
+        const portMap = await getListeningPortsMap();
+
         for (const cand of candidates) {
+            // Already covered by the daemon-file entry above.
+            if (hubPid && cand.pid === hubPid) continue;
+
             if (cand.httpsPort) {
                 endpoints.push({
                     port: cand.httpsPort,
@@ -296,7 +317,13 @@ export async function findLSEndpoints(): Promise<LsEndpoint[]> {
             }
         }
 
-        return endpoints;
+        // Same port can be reached twice (argv https_port vs netstat) — keep first.
+        const seenPorts = new Set<number>();
+        return endpoints.filter((e) => {
+            if (seenPorts.has(e.port)) return false;
+            seenPorts.add(e.port);
+            return true;
+        });
     } catch {
         return [];
     }

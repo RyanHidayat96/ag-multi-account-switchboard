@@ -111,6 +111,7 @@ export class AccountManager {
             isForbidden: result.isForbidden,
             isError: result.isError,
             errorMessage: result.errorMessage,
+            validationUrl: result.validationUrl,
             lastUpdated: Date.now(),
         };
 

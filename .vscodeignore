@@ -10,3 +10,5 @@ node_modules/**
 .eslintrc*
 tsconfig.json
 *.bat
+live.vscdb
+*.tsbuildinfo

@@ -60,11 +60,8 @@ export function getModelDisplayName(raw: string, apiProvider?: string, ts?: stri
     if (/claude.*haiku/i.test(name)) return `Claude Haiku${v}`;
     if (/claude/i.test(name)) return `Claude${v}`;
 
-    if (/gemini.*pro.*high/i.test(name)) return `Gemini${v} Pro`;
-    if (/gemini.*pro.*low/i.test(name)) return `Gemini${v} Pro (Low)`;
     if (/gemini.*pro.*image/i.test(name)) return `Gemini${v} Pro (Image)`;
     if (/gemini.*pro/i.test(name)) return `Gemini${v} Pro`;
-    if (/gemini.*flash.*lite/i.test(name)) return `Gemini${v} Flash Lite`;
     if (/gemini.*flash/i.test(name)) return `Gemini${v} Flash`;
 
     if (/gpt.*oss/i.test(name)) return `GPT-OSS 120B`;

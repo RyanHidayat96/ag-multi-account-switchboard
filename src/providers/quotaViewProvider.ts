@@ -116,6 +116,11 @@ export class QuotaViewProvider implements vscode.WebviewViewProvider {
                 case 'dismissConvFix':
                     if (this.convGuard) this.convGuard.dismiss();
                     break;
+                case 'openUrl':
+                    if (msg.url) {
+                        vscode.env.openExternal(vscode.Uri.parse(msg.url));
+                    }
+                    break;
             }
         });
 

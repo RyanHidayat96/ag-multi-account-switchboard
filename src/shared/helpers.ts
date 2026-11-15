@@ -49,6 +49,23 @@ export function formatDurationMs(ms: number): string {
 
 // ─── Model/Tier name helpers ───
 
+/**
+ * Strips internal sub-tier qualifiers like "(High)", "(Low)", "(Medium)", "(Lite)", "Extra (Low)"
+ * from model display names, presenting clean per-model identifiers.
+ * Preserves capability indicators like "(Thinking)".
+ */
+export function cleanModelDisplayName(raw: string | undefined | null): string {
+    if (!raw) return '';
+    return raw
+        .replace(/\bExtra\s*\(\s*Low\s*\)/gi, '')
+        .replace(/\(\s*Extra[-\s]*Low\s*\)/gi, '')
+        .replace(/\bExtra[-\s]+Low\b/gi, '')
+        .replace(/\s*\(\s*(?:low|lite|medium|high)\s*\)/gi, '')
+        .replace(/[-–—]\s*(?:low|lite|medium|high)\s*$/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 export function shortModelName(name: string | undefined | null): string {
     if (!name) return '?';
     return name.split('/').pop()!.replace(/^models-/, '').replace(/^models_/, '');

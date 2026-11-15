@@ -32,6 +32,7 @@ export interface AccountQuota {
     isForbidden: boolean;
     isError: boolean;
     errorMessage?: string;
+    validationUrl?: string;
     lastUpdated: number;
 }
 
@@ -85,6 +86,7 @@ export interface AccountCard {
     resetTime: string;
     isError: boolean;
     errorMessage?: string;
+    validationUrl?: string;
     selectedModels: string[];   // status bar toggles (only relevant for local)
     isLocal: boolean;
     /** True during account switch — LS hasn't adopted new identity yet */
@@ -145,7 +147,11 @@ export interface USSApi {
 
 /** Typed HTTP error with status code (replaces monkey-patched Error) */
 export class HttpError extends Error {
-    constructor(public readonly statusCode: number, message: string) {
+    constructor(
+        public readonly statusCode: number,
+        message: string,
+        public readonly responseBody?: any
+    ) {
         super(message);
         this.name = 'HttpError';
     }
@@ -159,6 +165,7 @@ export interface QuotaResult {
     isForbidden: boolean;
     isError: boolean;
     errorMessage?: string;
+    validationUrl?: string;
 }
 
 // ==================== Local Quota Types ====================

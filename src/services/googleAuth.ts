@@ -4,7 +4,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import {
     CLIENT_ID, CLIENT_SECRET, TOKEN_URL, AUTH_URL,
-    USERINFO_URL, OAUTH_SCOPES, OAUTH_CALLBACK_TIMEOUT_MS,
+    USERINFO_URL, TOKENINFO_URL, OAUTH_SCOPES, AICODE_SCOPE, OAUTH_CALLBACK_TIMEOUT_MS,
 } from '../constants';
 import { getOAuthSuccessHtml } from '../templates/oauthSuccess';
 import { createLogger } from '../utils/logger';
@@ -115,6 +115,19 @@ export class GoogleAuthService {
                     const tokens = await this.exchangeCode(code, redirectUri);
                     const userInfo = await this.fetchUserInfo(tokens.access_token);
 
+                    // Google may accept the request but still not grant every
+                    // scope (Workspace admin policy, internal-only scopes). The
+                    // hub will wipe a token without aicode, so warn now instead
+                    // of letting the switch fail later.
+                    const granted = String((tokens as any).scope ?? '').split(/\s+/).filter(Boolean);
+                    if (granted.length && !granted.includes(AICODE_SCOPE)) {
+                        log.warn(`account ${userInfo.email} was not granted ${AICODE_SCOPE}; Antigravity 2.x will not accept it`);
+                        vscode.window.showWarningMessage(
+                            `Google did not grant the "${AICODE_SCOPE.split('/').pop()}" scope for ${userInfo.email}. ` +
+                            `Antigravity requires it: a Workspace admin may need to allow it, or use a personal Google account.`,
+                        );
+                    }
+
                     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
                     res.end(getOAuthSuccessHtml(userInfo.email));
 
@@ -147,6 +160,47 @@ export class GoogleAuthService {
     }
 
     // --- Private ---
+
+    /**
+     * Ask Google which scopes an access token was actually granted.
+     *
+     * Returns null when the token cannot be introspected (offline, revoked,
+     * expired, non-200). Callers must treat null as "unknown", never as
+     * "missing scope" — a bad network must not block a switch.
+     */
+    async fetchGrantedScopes(accessToken: string): Promise<string[] | null> {
+        if (!accessToken) return null;
+        return new Promise((resolve) => {
+            const parsed = new URL(TOKENINFO_URL);
+            const req = https.request({
+                hostname: parsed.hostname,
+                path: `${parsed.pathname}?access_token=${encodeURIComponent(accessToken)}`,
+                method: 'GET',
+                timeout: GOOGLE_API_TIMEOUT_MS,
+            }, async (res) => {
+                try {
+                    const { status, body } = await collectBody(res);
+                    if (status !== 200) { resolve(null); return; }
+                    const json = JSON.parse(body);
+                    const scope = typeof json.scope === 'string' ? json.scope : '';
+                    resolve(scope.split(/\s+/).filter(Boolean));
+                } catch { resolve(null); }
+            });
+            req.on('error', () => resolve(null));
+            req.on('timeout', () => { req.destroy(); resolve(null); });
+            req.end();
+        });
+    }
+
+    /**
+     * True when the hub would accept this token. Returns null when the scope
+     * set could not be determined.
+     */
+    async hasAicodeScope(accessToken: string): Promise<boolean | null> {
+        const scopes = await this.fetchGrantedScopes(accessToken);
+        if (!scopes) return null;
+        return scopes.includes(AICODE_SCOPE);
+    }
 
     private postForm(endpoint: string, body: string): Promise<any> {
         return new Promise((resolve, reject) => {

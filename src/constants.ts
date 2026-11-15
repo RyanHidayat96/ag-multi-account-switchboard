@@ -6,8 +6,26 @@ export const CLIENT_SECRET = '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';
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 export const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
+export const TOKENINFO_URL = 'https://oauth2.googleapis.com/tokeninfo';
+
+/**
+ * Scope the Antigravity 2.x hub REQUIRES on the standalone token.
+ *
+ * Verified against the hub binary (`agy.exe`, strings at the
+ * `jetski-standalone-oauth-token` loader) and its runtime log:
+ *   "OAuth token lacks https://www.googleapis.com/auth/aicode;
+ *    routing AICode traffic to CCPA"
+ *   "Signing out personal consumer user whose token lacks
+ *    https://www.googleapis.com/auth/aicode so the next sign-in grants it"
+ *
+ * A token without it is not merely refused: the hub wipes
+ * ~/.gemini/jetski-standalone-oauth-token back to the signed-out stub, so a
+ * switch ending in such a token leaves the IDE logged out.
+ */
+export const AICODE_SCOPE = 'https://www.googleapis.com/auth/aicode';
 
 export const OAUTH_SCOPES = [
+    AICODE_SCOPE,
     'https://www.googleapis.com/auth/cloud-platform',
     'https://www.googleapis.com/auth/userinfo.email',
     'https://www.googleapis.com/auth/userinfo.profile',
@@ -32,9 +50,9 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
     'claude-opus-4-6-thinking': 'Claude Opus 4.6 (Thinking)',
     'claude-sonnet-4-6': 'Claude Sonnet 4.6',
     'gemini-3-flash': 'Gemini 3 Flash',
-    'gemini-3.1-pro-high': 'Gemini 3.1 Pro (High)',
-    'gemini-3.1-pro-low': 'Gemini 3.1 Pro (Low)',
-    'gpt-oss-120b-medium': 'GPT-OSS 120B (Medium)',
+    'gemini-3.1-pro-high': 'Gemini 3.1 Pro',
+    'gemini-3.1-pro-low': 'Gemini 3.1 Pro',
+    'gpt-oss-120b-medium': 'GPT-OSS 120B',
 };
 
 // Secrets storage key prefix
@@ -88,7 +106,7 @@ export const LS_SERVICE_PATH = '/exa.language_server_pb.LanguageServerService';
 import * as vscode from 'vscode';
 
 // Platform-aware paths — re-exported from shared SSOT (vscode-free)
-export { isMac, isLinux, isWindows, STATE_DB_PATH, LS_CERT_PATHS, LS_PROCESS_GREP } from './shared/agPaths';
+export { isMac, isLinux, isWindows, STATE_DB_PATH, LS_CERT_PATHS, LS_PROCESS_GREP, LS_PROCESS_REGEX } from './shared/agPaths';
 
 /** Unified CSRF token extraction regex — SSOT for process discovery */
 export const CSRF_TOKEN_RE = /--csrf_token[\s=]+([\w-]+)/;

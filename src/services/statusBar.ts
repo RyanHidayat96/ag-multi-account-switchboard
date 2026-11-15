@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { ClientModelConfig, LocalQuotaData } from '../types';
-import { fmtBig, formatDurationMs } from '../shared/helpers';
+import { fmtBig, formatDurationMs, cleanModelDisplayName } from '../shared/helpers';
 import { CTX_CRITICAL_PCT, CTX_WARNING_PCT } from '../shared/uiConstants';
 
 export class StatusBarService {
@@ -72,10 +72,15 @@ export class StatusBarService {
         if (selected.length === 0) {
             this.statusBarItem.text = '$(pulse) Quota: No Model Selected';
         } else {
-            const parts = selected.map(m => {
+            const seenLabels = new Set<string>();
+            const parts: string[] = [];
+            for (const m of selected) {
+                const label = cleanModelDisplayName(m.label);
+                if (seenLabels.has(label)) continue;
+                seenLabels.add(label);
                 const pct = getQuotaPercent(m);
-                return `${quotaIcon(pct)} ${m.label}: ${pct === null ? 'N/A' : pct.toFixed(0) + '%'}`;
-            });
+                parts.push(`${quotaIcon(pct)} ${label}: ${pct === null ? 'N/A' : pct.toFixed(0) + '%'}`);
+            }
 
             // Append context window percentage if active
             if (this.ctxMax > 0 && this.ctxUsed > 0) {
@@ -105,8 +110,13 @@ export class StatusBarService {
         const md = new vscode.MarkdownString('', true);
         md.appendMarkdown('**Antigravity Quota Models**\n\n---\n\n');
 
+        const seenTooltip = new Set<string>();
         for (const m of sorted) {
             if (!m.quotaInfo) continue;
+            const label = cleanModelDisplayName(m.label);
+            if (seenTooltip.has(label)) continue;
+            seenTooltip.add(label);
+
             const pct = getQuotaPercent(m);
             const sel = selectedIds.includes(m.modelOrAlias?.model || '') ? ' *(Selected)*' : '';
 
@@ -117,7 +127,7 @@ export class StatusBarService {
                 : 'Unknown';
             const timeLeft = isValid ? `(${formatDurationMs(resetDate.getTime() - Date.now())} left)` : '';
 
-            md.appendMarkdown(`${quotaIcon(pct)} **${m.label}** (${pct === null ? 'N/A' : pct.toFixed(0) + '%'})${sel}\n\n`);
+            md.appendMarkdown(`${quotaIcon(pct)} **${label}** (${pct === null ? 'N/A' : pct.toFixed(0) + '%'})${sel}\n\n`);
             md.appendMarkdown(`*Resets:* ${timeStr} ${timeLeft}\n\n---\n\n`);
         }
 
