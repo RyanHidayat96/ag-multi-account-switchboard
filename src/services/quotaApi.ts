@@ -1,8 +1,12 @@
 import * as https from 'https';
-import { QUOTA_API_ENDPOINTS, LOAD_CODE_ASSIST_ENDPOINTS, MODEL_DISPLAY_NAMES, USER_AGENT } from '../constants';
+import {
+    FETCH_AVAILABLE_MODELS_ENDPOINTS, QUOTA_API_ENDPOINTS,
+    LOAD_CODE_ASSIST_ENDPOINTS, MODEL_DISPLAY_NAMES, USER_AGENT,
+} from '../constants';
 import { QuotaModel, QuotaResult, HttpError } from '../types';
 import { cleanModelDisplayName } from '../shared/helpers';
 import { collectBody } from '../utils/http';
+import { findLiveHub } from './standaloneAuth';
 
 export class QuotaApiService {
 
@@ -14,29 +18,65 @@ export class QuotaApiService {
         // 1. Get tier info and projectId
         const { projectId, tier, tierName } = await this.loadProjectInfo(accessToken);
 
-        // 2. Fetch quota via retrieveUserQuota
-        let quotaData: any = null;
-        for (const ep of QUOTA_API_ENDPOINTS) {
+        // 2. Prefer fetchAvailableModels (includes agentModelSorts matching the IDE chat selector)
+        const availRes = await this.postWithFallback(
+            FETCH_AVAILABLE_MODELS_ENDPOINTS, { project: projectId }, accessToken,
+        );
+        if (availRes.forbidden) {
+            return { ...availRes.forbidden, tier, tierName };
+        }
+        if (availRes.data?.models) {
+            const models = this.parseAvailableModels(availRes.data);
+            if (models.length > 0) {
+                return { models, tier, tierName, isForbidden: false, isError: false };
+            }
+        }
+
+        // 3. Fallback: retrieveUserQuota raw buckets
+        const quotaRes = await this.postWithFallback(
+            QUOTA_API_ENDPOINTS, { project: projectId }, accessToken,
+        );
+        if (quotaRes.forbidden) {
+            return { ...quotaRes.forbidden, tier, tierName };
+        }
+        if (!quotaRes.data) {
+            return { models: [], tier, tierName, isForbidden: false, isError: true, errorMessage: 'All endpoints exhausted' };
+        }
+
+        const models = this.parseBuckets(quotaRes.data.buckets || []);
+        return { models, tier, tierName, isForbidden: false, isError: false };
+    }
+
+    // --- Private ---
+
+    private async postWithFallback(
+        endpoints: string[],
+        body: any,
+        accessToken: string,
+    ): Promise<{ data?: any; forbidden?: Pick<QuotaResult, 'models' | 'isForbidden' | 'isError' | 'errorMessage' | 'validationUrl'> }> {
+        for (const ep of endpoints) {
             try {
-                quotaData = await this.postJson(ep, { project: projectId }, accessToken);
-                break;
+                const data = await this.postJson(ep, body, accessToken);
+                return { data };
             } catch (e) {
                 if (e instanceof HttpError) {
                     if (e.statusCode === 403) {
-                        const body = e.responseBody;
+                        const errBody = e.responseBody;
                         let msg = 'Access forbidden';
                         let valUrl: string | undefined = undefined;
-                        if (body?.error) {
-                            const errDetails = body.error.details || [];
+                        if (errBody?.error) {
+                            const errDetails = errBody.error.details || [];
                             const errorInfo = errDetails.find((d: any) => d['@type']?.includes('ErrorInfo'));
                             const helpInfo = errDetails.find((d: any) => d['@type']?.includes('Help'));
                             msg = errorInfo?.metadata?.validation_error_message
-                                || body.error.message
+                                || errBody.error.message
                                 || 'Access forbidden';
                             valUrl = errorInfo?.metadata?.validation_url
                                 || helpInfo?.links?.[0]?.url;
                         }
-                        return { models: [], tier, tierName, isForbidden: true, isError: false, errorMessage: msg, validationUrl: valUrl };
+                        return {
+                            forbidden: { models: [], isForbidden: true, isError: false, errorMessage: msg, validationUrl: valUrl },
+                        };
                     }
                     if (e.statusCode === 401) throw e;
                     if (e.statusCode === 429 || e.statusCode >= 500) continue;
@@ -44,16 +84,8 @@ export class QuotaApiService {
                 continue;
             }
         }
-
-        if (!quotaData) {
-            return { models: [], tier, tierName, isForbidden: false, isError: true, errorMessage: 'All endpoints exhausted' };
-        }
-
-        const models = this.parseBuckets(quotaData.buckets || []);
-        return { models, tier, tierName, isForbidden: false, isError: false };
+        return {};
     }
-
-    // --- Private ---
 
     private async loadProjectInfo(accessToken: string): Promise<{ projectId: string; tier: string | null; tierName: string | null }> {
         let projectId = 'cloudaicompanion-enterprise';
@@ -81,10 +113,49 @@ export class QuotaApiService {
     }
 
     /**
-     * Parse retrieveUserQuota buckets[] response.
-     * Each bucket: { tokenType, modelId, remainingFraction, resetTime? }
-     * Shows ALL models — no filtering. Uses display name overrides when available,
-     * otherwise auto-humanizes the model slug.
+     * Parse fetchAvailableModels response, filtering to models listed in
+     * agentModelSorts (the exact models shown in Antigravity's chat model picker).
+     */
+    private parseAvailableModels(data: any): QuotaModel[] {
+        const modelsObj: Record<string, any> = data.models || {};
+        const sortIds: string[] = [];
+        for (const sort of (data.agentModelSorts || [])) {
+            for (const group of (sort.groups || [])) {
+                for (const id of (group.modelIds || [])) {
+                    if (id && !sortIds.includes(id)) sortIds.push(id);
+                }
+            }
+        }
+
+        const targetIds = sortIds.length > 0
+            ? sortIds
+            : Object.keys(modelsObj).filter(id => !id.startsWith('tab_') && modelsObj[id]?.recommended);
+
+        const modelMap = new Map<string, QuotaModel>();
+        for (const modelId of targetIds) {
+            const m = modelsObj[modelId];
+            if (!m || m.disabled || !m.quotaInfo) continue;
+
+            const cleanId = modelId.split('/').pop()!;
+            const rawDisplayName = m.displayName
+                || MODEL_DISPLAY_NAMES[cleanId]
+                || MODEL_DISPLAY_NAMES[modelId]
+                || QuotaApiService.humanizeModelId(cleanId);
+            const displayName = cleanModelDisplayName(rawDisplayName);
+            this.upsertQuotaEntry(
+                modelMap,
+                displayName,
+                m.quotaInfo.remainingFraction ?? 0,
+                m.quotaInfo.resetTime || '',
+            );
+        }
+
+        return Array.from(modelMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    /**
+     * Parse retrieveUserQuota buckets[] response (fallback when fetchAvailableModels
+     * has no model list).
      */
     private parseBuckets(buckets: any[]): QuotaModel[] {
         const modelMap = new Map<string, QuotaModel>();
@@ -98,36 +169,48 @@ export class QuotaApiService {
                 || MODEL_DISPLAY_NAMES[modelId]
                 || QuotaApiService.humanizeModelId(cleanId);
             const displayName = cleanModelDisplayName(rawDisplayName);
-
-            const fraction = bucket.remainingFraction ?? bucket.remaining_fraction ?? 0;
-            const percentage = Math.round(fraction * 100);
-            let localResetTime = '';
-            if (bucket.resetTime) {
-                try {
-                    localResetTime = new Date(bucket.resetTime).toLocaleString(undefined, {
-                        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-                    });
-                } catch { localResetTime = bucket.resetTime; }
-            }
-
-            const existing = modelMap.get(displayName);
-            if (!existing) {
-                modelMap.set(displayName, {
-                    name: displayName,
-                    percentage,
-                    resetTime: localResetTime,
-                    resetTimeRaw: bucket.resetTime || '',
-                });
-            } else {
-                existing.percentage = Math.min(existing.percentage, percentage);
-                if (!existing.resetTime && localResetTime) {
-                    existing.resetTime = localResetTime;
-                    existing.resetTimeRaw = bucket.resetTime || '';
-                }
-            }
+            this.upsertQuotaEntry(
+                modelMap,
+                displayName,
+                bucket.remainingFraction ?? bucket.remaining_fraction ?? 0,
+                bucket.resetTime || '',
+            );
         }
 
         return Array.from(modelMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    private upsertQuotaEntry(
+        modelMap: Map<string, QuotaModel>,
+        displayName: string,
+        fraction: number,
+        resetTimeRaw: string,
+    ): void {
+        const percentage = Math.round(fraction * 100);
+        let localResetTime = '';
+        if (resetTimeRaw) {
+            try {
+                localResetTime = new Date(resetTimeRaw).toLocaleString(undefined, {
+                    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+                });
+            } catch { localResetTime = resetTimeRaw; }
+        }
+
+        const existing = modelMap.get(displayName);
+        if (!existing) {
+            modelMap.set(displayName, {
+                name: displayName,
+                percentage,
+                resetTime: localResetTime,
+                resetTimeRaw,
+            });
+        } else {
+            existing.percentage = Math.min(existing.percentage, percentage);
+            if (!existing.resetTime && localResetTime) {
+                existing.resetTime = localResetTime;
+                existing.resetTimeRaw = resetTimeRaw;
+            }
+        }
     }
 
     /**
@@ -156,6 +239,13 @@ export class QuotaApiService {
         return variant ? `${base} (${variant.charAt(0).toUpperCase() + variant.slice(1)})` : base;
     }
 
+    private buildUserAgent(): string {
+        const ver = findLiveHub()?.lsVersion || '2.34.0';
+        const osType = process.platform === 'win32' ? 'windows' : process.platform;
+        const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+        return `antigravity/hub/${ver} (aidev_client; os_type=${osType}; arch=${arch}; cl=1026970498)`;
+    }
+
     private postJson(endpoint: string, body: any, accessToken: string): Promise<any> {
         return new Promise((resolve, reject) => {
             const bodyStr = JSON.stringify(body);
@@ -168,7 +258,7 @@ export class QuotaApiService {
                     'Content-Type': 'application/json',
                     'Content-Length': Buffer.byteLength(bodyStr),
                     'Authorization': `Bearer ${accessToken}`,
-                    'User-Agent': USER_AGENT,
+                    'User-Agent': this.buildUserAgent() || USER_AGENT,
                     'Accept': 'application/json',
                 },
                 timeout: QuotaApiService.CLOUD_API_TIMEOUT_MS,

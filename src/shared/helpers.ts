@@ -60,8 +60,8 @@ export function cleanModelDisplayName(raw: string | undefined | null): string {
         .replace(/\bExtra\s*\(\s*Low\s*\)/gi, '')
         .replace(/\(\s*Extra[-\s]*Low\s*\)/gi, '')
         .replace(/\bExtra[-\s]+Low\b/gi, '')
-        .replace(/\s*\(\s*(?:low|lite|medium|high)\s*\)/gi, '')
-        .replace(/[-–—]\s*(?:low|lite|medium|high)\s*$/gi, '')
+        .replace(/\s*\(\s*(?:low|lite|medium|high|xhigh|extra\s*high)\s*\)/gi, '')
+        .replace(/[-–—]\s*(?:low|lite|medium|high|xhigh)\s*$/gi, '')
         .replace(/\s+/g, ' ')
         .trim();
 }

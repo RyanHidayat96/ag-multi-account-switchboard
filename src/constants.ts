@@ -34,6 +34,11 @@ export const OAUTH_SCOPES = [
 ];
 
 // Antigravity Cloud API endpoints (with fallback order)
+export const FETCH_AVAILABLE_MODELS_ENDPOINTS = [
+    'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
+    'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
+];
+
 export const QUOTA_API_ENDPOINTS = [
     'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota',
     'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota',
@@ -59,8 +64,8 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
 export const SECRETS_PREFIX = 'ag.account.';
 export const ACCOUNTS_LIST_KEY = 'ag.trackedAccounts';
 
-// User-Agent for API requests
-export const USER_AGENT = 'Antigravity/4.1.29 Chrome/132.0.6834.160 Electron/39.2.3';
+// User-Agent for API requests (must match agy --hub format so backend returns Gemini 4 / full model catalog)
+export const USER_AGENT = 'antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026970498)';
 
 /** Minimum UI refresh polling interval */
 export const POLL_INTERVAL_MS = 60 * 1000;

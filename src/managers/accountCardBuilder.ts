@@ -100,7 +100,7 @@ export function buildAccountCards(
 
     if (status) {
         const rawModels = (status.cascadeModelConfigData?.clientModelConfigs || [])
-            .filter((m: any) => m.quotaInfo)
+            .filter((m: any) => m.quotaInfo && !m.disabled)
             .sort((a: any, b: any) => (a.label || '').localeCompare(b.label || ''));
 
         const unmergedModels: ModelCard[] = rawModels.map((m: any) => ({
