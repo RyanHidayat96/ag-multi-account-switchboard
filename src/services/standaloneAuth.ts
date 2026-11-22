@@ -348,6 +348,19 @@ function extractEmail(value: unknown): string | undefined {
     return m ? m[0] : undefined;
 }
 
+/** Check whether the given hub currently has a valid signed-in session. */
+export async function isHubAuthenticated(hub: HubInfo): Promise<boolean> {
+    try {
+        const res = await postJson(hub, 'GetAuthStatus');
+        if (typeof res?.authResult?.hasValidAuth === 'boolean') {
+            return res.authResult.hasValidAuth;
+        }
+        return Boolean(await probeHubEmail(hub));
+    } catch {
+        return false;
+    }
+}
+
 /** Ask the hub which account it is currently serving. */
 export async function probeHubEmail(hub: HubInfo): Promise<string | undefined> {
     try {

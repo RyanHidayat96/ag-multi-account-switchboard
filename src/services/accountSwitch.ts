@@ -10,7 +10,7 @@ import { createLogger } from '../utils/logger';
 import { dbExec } from '../shared/db';
 import { findLSEndpoints, loadLSCert, callLSEndpoint, LsEndpoint } from '../utils/lsClient';
 import { LS_SERVICE_PATH, RENEWAL_RETRY_DELAY_MS } from '../constants';
-import { applyAccountToHub } from './standaloneAuth';
+import { applyAccountToHub, findLiveHub, isHubAuthenticated } from './standaloneAuth';
 
 const log = createLogger('AccountSwitch');
 
@@ -123,6 +123,26 @@ export class AccountSwitchService {
                 log.warn('pre-flight refresh failed (non-fatal, using stored token):', msg);
             }
 
+            // 0b. PRE-FLIGHT SCOPE CHECK — check aicode scope BEFORE signing out or
+            //     writing any state so a missing-scope account leaves the current
+            //     working session untouched.
+            const scopeState = await this.authService.hasAicodeScope(effectiveAccess);
+            if (scopeState === false) {
+                log.warn(`refusing switch to ${email}: missing aicode scope (re-auth required)`);
+                vscode.window.showErrorMessage(
+                    `Account ${email} cannot be activated: its saved token was granted before ` +
+                    `Antigravity started requiring the "aicode" scope. Remove this account and ` +
+                    `add it again (Add Account) so Google grants the new scope.`,
+                );
+                return { confirmed: false };
+            }
+
+            // 0c. SIGN OUT CURRENT SESSION (2.x IDE) — Antigravity's sidebar webview
+            //     and authSync state cache the active account across hub restarts
+            //     unless signed out first. Only sign out when the hub is currently
+            //     authenticated so we don't trigger a sign-in/settings prompt when idle.
+            await this.signOutCurrentSessionIfNeeded();
+
             const uss = getUSS();
             if (!uss) {
                 vscode.window.showErrorMessage('antigravityUnifiedStateSync API not available.');
@@ -148,15 +168,8 @@ export class AccountSwitchService {
                 isGcpTos: false,
             });
 
-            // 4. handleAuthRefresh FIRST — fires IDE's createSession + sessionChangeEmitter.
-            //    This propagates the new token context to LS via USS IPC notification,
-            //    ensuring LS is aware of the new session BEFORE we call registerGdmUser.
-            try {
-                await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
-                log.info('handleAuthRefresh completed — session context propagated to LS');
-            } catch (e: any) {
-                log.warn('handleAuthRefresh failed (non-fatal):', e?.message);
-            }
+            // 4. handleAuthRefresh (legacy pre-2.x IDE) — only invoke if registered.
+            await this.tryHandleAuthRefresh('session context propagated to LS');
 
             // 5. HUB CREDENTIAL SYNC — the step that actually makes the IDE use
             //    the switched account after the 2.x update.
@@ -172,7 +185,7 @@ export class AccountSwitchService {
                     refreshToken: effectiveRefresh,
                     expiryEpochSeconds: effectiveExpiry,
                     email,
-                });
+                }, { skipScopeCheck: true });
                 hubEmail = hubSync.email;
                 if (hubSync.scopeMissing) {
                     // Hard stop: the hub would delete the credential file and log
@@ -463,7 +476,7 @@ export class AccountSwitchService {
                     log.info(`FORENSIC EMAIL_MATCH on port=${currentLs.port} @${elapsed}ms: statusLen=${userStatus.length}B — THIS is pushed to USS`);
 
                     await this.pushUserStatusToUSS(uss, userStatus);
-                    await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
+                    await this.tryHandleAuthRefresh();
 
                     // Continue USS stabilization in background (profile pic, data growth)
                     this.stabilizeUSS(uss, currentLs, ca, generation, userStatus.length, intervalMs, maxWaitMs - (Date.now() - start))
@@ -526,7 +539,7 @@ export class AccountSwitchService {
                 }
 
                 await this.pushUserStatusToUSS(uss, userStatus);
-                await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
+                await this.tryHandleAuthRefresh();
                 log.info(`USS stabilize: grew ${lastSize} → ${userStatus.length}B`);
                 lastSize = userStatus.length;
                 stableCount = 0;
@@ -584,6 +597,41 @@ export class AccountSwitchService {
         const sql = `INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('antigravityAuthStatus', CAST(X'${hexValue}' AS TEXT));`;
 
         dbExec(sql).catch(err => log.warn('Legacy DB write failed:', err?.message));
+    }
+
+    private async signOutCurrentSessionIfNeeded(): Promise<void> {
+        try {
+            const hub = findLiveHub();
+            if (!hub) return;
+            const signedIn = await isHubAuthenticated(hub);
+            if (!signedIn) {
+                log.info('Hub already signed out — skipping pre-switch signOut');
+                return;
+            }
+            const commands = await vscode.commands.getCommands(true);
+            if (!commands.includes('antigravity.signOut')) {
+                log.info('antigravity.signOut command not available — skipping');
+                return;
+            }
+            log.info('Signing out current Antigravity session before switching');
+            await vscode.commands.executeCommand('antigravity.signOut');
+            // Give the sidebar webview & authSync SecretStorage a brief moment
+            // to settle into signed-out state before killing the hub.
+            await delay(400);
+        } catch (e: any) {
+            log.warn('Pre-switch signOut failed (non-fatal):', e?.message);
+        }
+    }
+
+    private async tryHandleAuthRefresh(successMsg?: string): Promise<void> {
+        try {
+            const commands = await vscode.commands.getCommands(true);
+            if (!commands.includes('antigravity.handleAuthRefresh')) return;
+            await vscode.commands.executeCommand('antigravity.handleAuthRefresh');
+            if (successMsg) log.info(`handleAuthRefresh completed — ${successMsg}`);
+        } catch (e: any) {
+            log.warn('handleAuthRefresh failed (non-fatal):', e?.message);
+        }
     }
 
     async testApiAccess(): Promise<boolean> {
