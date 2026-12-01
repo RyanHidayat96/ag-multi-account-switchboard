@@ -23,10 +23,30 @@ export interface QuotaModel {
     resetTimeRaw: string;
 }
 
+/** Single quota window/bucket from RetrieveUserQuotaSummary (e.g. 5h, weekly, daily, count-based) */
+export interface QuotaSummaryBucket {
+    bucketId: string;
+    label: string;
+    displayName: string;
+    description?: string;
+    window?: string;
+    pct: number | null;
+    remainingAmount?: string;
+    resetTime: string;
+}
+
+/** Group of quota buckets (e.g. "Gemini Models", "Claude and GPT models", or fallback "Quota Limits") */
+export interface QuotaSummaryGroup {
+    displayName: string;
+    description?: string;
+    buckets: QuotaSummaryBucket[];
+}
+
 /** Full quota result for a tracked account */
 export interface AccountQuota {
     account: TrackedAccount;
     models: QuotaModel[];
+    quotaGroups?: QuotaSummaryGroup[];
     tier: string | null;
     tierName: string | null;
     isForbidden: boolean;
@@ -75,6 +95,7 @@ export interface AccountCard {
     isActive: boolean;
     trackingId?: string;        // only for tracked accounts (switch/copy/remove)
     models: ModelCard[];
+    quotaGroups?: QuotaSummaryGroup[];
     bottleneck: ModelCard | null;
     tierName: string | null;
     tierId?: string | null;
@@ -160,6 +181,7 @@ export class HttpError extends Error {
 /** Fetched quota result returned by QuotaApiService */
 export interface QuotaResult {
     models: QuotaModel[];
+    quotaGroups?: QuotaSummaryGroup[];
     tier: string | null;
     tierName: string | null;
     isForbidden: boolean;
@@ -185,6 +207,7 @@ export interface ClientModelConfig {
 
 /** Local LS GetUserStatus response shape */
 export interface LocalQuotaData {
+    quotaGroups?: QuotaSummaryGroup[];
     userStatus?: {
         name?: string;
         email?: string;

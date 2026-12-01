@@ -382,8 +382,9 @@ export class QuotaManager {
 
             const workspaceName = vscode.workspace.workspaceFolders?.[0]?.name ?? '';
             const workspaceFsPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
-            const [localResult, trackedResult, tokenBase, workspaceContext] = await Promise.all([
+            const [localResult, localSummary, trackedResult, tokenBase, workspaceContext] = await Promise.all([
                 serverInfo ? this.serverDiscovery.fetchLocalQuota(serverInfo).catch(() => null) : Promise.resolve(null),
+                serverInfo ? this.serverDiscovery.fetchLocalQuotaSummary(serverInfo).catch(() => []) : Promise.resolve([]),
                 this.accountManager.refreshAllQuotas().catch(() => []),
                 this.tokenBaseService.fetchTokenBase(serverInfo, this.getWorkspaceId()).catch(() => null),
                 serverInfo ? this.tokenBaseService.fetchWorkspaceContext(serverInfo, workspaceName, workspaceFsPath).catch(() => null) : Promise.resolve(null),
@@ -408,6 +409,7 @@ export class QuotaManager {
             log.info(`refresh: ${Date.now() - startTime}ms local=${!!localResult} tracked=${trackedResult.length}`);
 
             if (localResult) {
+                localResult.quotaGroups = localSummary;
                 this.lastLocalData = localResult;
                 this.updateStatusBar(localResult);
                 this.logQuotaFractions(localResult);

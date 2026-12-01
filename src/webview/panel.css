@@ -456,7 +456,124 @@ body {
 }
 
 .acct.open .m-details {
-    max-height: 900px;
+    max-height: 2400px;
+}
+
+/* ─── Multi-Window Quota Limits Summary (5h / Weekly / Tier Buckets) ─── */
+.qs-wrap {
+    padding: 6px 8px 4px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.qs-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 7px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, .02);
+    border: 1px solid var(--divider);
+}
+
+.qs-group-hdr {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: .5px;
+    text-transform: uppercase;
+    color: var(--muted);
+    opacity: .9;
+}
+
+.qs-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.qs-row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.qs-row-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.qs-badge {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--fg);
+    background: var(--hover);
+    padding: 1px 5px;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+
+.qs-reset {
+    font-size: 10px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qs-val {
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    flex-shrink: 0;
+}
+
+.qs-val.g {
+    color: var(--success);
+}
+
+.qs-val.y {
+    color: var(--bar-warn);
+}
+
+.qs-val.r {
+    color: var(--bar-crit);
+}
+
+.qs-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--hover);
+    overflow: hidden;
+}
+
+.qs-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width .5s cubic-bezier(.4, 0, .2, 1);
+}
+
+.qs-fill.g {
+    background: var(--bar-fill);
+}
+
+.qs-fill.y {
+    background: var(--bar-warn);
+}
+
+.qs-fill.r {
+    background: var(--bar-crit);
+}
+
+.qs-divider {
+    height: 1px;
+    background: var(--divider);
+    margin: 2px 8px 4px 8px;
 }
 
 /* ─── Quota Pool Headers (Expanded) ─── */

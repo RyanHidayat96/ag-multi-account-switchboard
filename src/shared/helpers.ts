@@ -85,8 +85,16 @@ export function normalizeModelKey(s: string): string {
 
 export function shortTierName(name: string | undefined | null): string {
     if (!name) return '';
-    const parts = name.split(' ');
-    return parts[parts.length - 1] || name;
+    const trimmed = name.trim();
+    if (!trimmed) return '';
+    if (!trimmed.includes(' ') && trimmed.includes('-')) {
+        const stripped = trimmed.replace(/^g\d+-/i, '').replace(/-tier$/i, '');
+        if (stripped) {
+            return stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
+        }
+    }
+    const parts = trimmed.split(/\s+/);
+    return parts[parts.length - 1] || trimmed;
 }
 
 // ─── Number formatters ───

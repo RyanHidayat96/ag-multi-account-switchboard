@@ -139,6 +139,9 @@ export function buildAccountCards(
             isTransitioning,
             pendingEmail: isTransitioning ? activeEmailRaw : undefined,
             models,
+            quotaGroups: (localData?.quotaGroups && localData.quotaGroups.length > 0)
+                ? localData.quotaGroups
+                : (matchingTracked?.quotaGroups || []),
             bottleneck: bottleneckModel,
             tierName: userTier.name,
             tierId: userTier.id,
@@ -180,6 +183,7 @@ export function buildAccountCards(
             isActive: !!(activeEmail && activeEmail === trackedEmail),
             trackingId: trackedQuota.account.id,
             models,
+            quotaGroups: trackedQuota.quotaGroups || [],
             bottleneck: bottleneckModel,
             tierName: trackedQuota.tierName || trackedQuota.tier || null,
             resetTime: bottleneckModel?.resetTime || '',

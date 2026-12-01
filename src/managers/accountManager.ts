@@ -75,6 +75,7 @@ export class AccountManager {
                 quotas.push({
                     account: this.accounts[i],
                     models: [],
+                    quotaGroups: [],
                     tier: null,
                     tierName: null,
                     isForbidden: false,
@@ -106,6 +107,7 @@ export class AccountManager {
         const quota: AccountQuota = {
             account,
             models: result.models,
+            quotaGroups: result.quotaGroups || [],
             tier: result.tier,
             tierName: result.tierName,
             isForbidden: result.isForbidden,

@@ -15,6 +15,22 @@ const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 let _lastActiveEmail = '';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+function getCardMinPct(a: any): number {
+    if (a.bottleneck && typeof a.bottleneck.pct === 'number') return a.bottleneck.pct;
+    const groups = Array.isArray(a.quotaGroups) ? a.quotaGroups : [];
+    let minPct: number | null = null;
+    for (const g of groups) {
+        for (const b of (g.buckets || [])) {
+            if (typeof b.pct === 'number') {
+                minPct = minPct === null ? b.pct : Math.min(minPct, b.pct);
+            }
+        }
+    }
+    if (minPct !== null) return minPct;
+    return a.isError ? 0 : 100;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function renderAll(cards: any[], pinnedModels: Record<string, string>): void {
     const list = document.getElementById('accountList')!;
     const dots = document.getElementById('healthDots')!;
@@ -30,7 +46,7 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
     // ─── Summary dots ───
     let dotsHtml = '';
     for (const a of cards) {
-        const minPct = a.bottleneck ? a.bottleneck.pct : (a.isError ? 0 : 100);
+        const minPct = getCardMinPct(a);
         const cls = a.isError ? 'r' : dotClass(minPct);
         dotsHtml += '<div class="hdot ' + cls + '"></div>';
     }
@@ -63,7 +79,9 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
         const wasOpen = switched
             ? a.isActive
             : (openStates[a.email] !== undefined ? openStates[a.email] : a.isActive);
-        const minPct = a.bottleneck ? a.bottleneck.pct : 0;
+        const minPct = a.bottleneck || (Array.isArray(a.quotaGroups) && a.quotaGroups.length > 0)
+            ? getCardMinPct(a)
+            : 0;
         const dotCls = a.isError ? 'x' : dotClass(minPct);
         const openCls = wasOpen ? ' open' : '';
 
@@ -139,8 +157,46 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
         html += '<span class="acct-chev">\u203a</span>';
         html += '</div>';
 
-        // Model details (expanded content)
+        // Model details & quota limits summary (expanded content)
         html += '<div class="m-details">';
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const quotaGroups = Array.isArray(a.quotaGroups) ? (a.quotaGroups as any[]) : [];
+        if (quotaGroups.length > 0) {
+            html += '<div class="qs-wrap">';
+            for (const g of quotaGroups) {
+                html += '<div class="qs-group">';
+                html += '<div class="qs-group-hdr" title="' + escHtml(g.description || '') + '">' + escHtml(g.displayName || 'Quota Limits') + '</div>';
+                for (const b of (g.buckets || [])) {
+                    const hasPct = typeof b.pct === 'number';
+                    const bCls = hasPct ? fillClass(b.pct) : '';
+                    const bTl = timeLeft(b.resetTime);
+                    const valText = hasPct
+                        ? (b.pct + '%')
+                        : (b.remainingAmount ? escHtml(String(b.remainingAmount)) : '\u2014');
+                    const rowTitle = escHtml(b.description || b.displayName || '');
+                    html += '<div class="qs-row" title="' + rowTitle + '">';
+                    html += '<div class="qs-row-top">';
+                    html += '<div class="qs-row-left">';
+                    html += '<span class="qs-badge">' + escHtml(b.label || b.displayName || 'Limit') + '</span>';
+                    if (bTl) {
+                        const resetPrefix = bTl === 'Reset' ? '' : 'Reset ';
+                        html += '<span class="qs-reset">' + resetPrefix + escHtml(bTl) + '</span>';
+                    }
+                    html += '</div>';
+                    html += '<span class="qs-val' + (bCls ? ' ' + bCls : '') + '">' + valText + '</span>';
+                    html += '</div>';
+                    if (hasPct) {
+                        html += '<div class="qs-track"><div class="qs-fill ' + bCls + '" style="width:' + b.pct + '%"></div></div>';
+                    }
+                    html += '</div>';
+                }
+                html += '</div>';
+            }
+            html += '</div>';
+            if (a.models.length > 0) {
+                html += '<div class="qs-divider"></div>';
+            }
+        }
         if (a.models.length > 0) {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             for (const m of a.models as any[]) {
@@ -168,13 +224,13 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
                 if (mTl) html += '<div class="m-reset-inline">Reset ' + mTl + '</div>';
                 html += '</div></div>';
             }
-        } else if (a.isError) {
+        } else if (a.isError && quotaGroups.length === 0) {
             html += '<div class="acct-err">\u26a0 ' + escHtml(a.errorMessage || 'Connection error');
             if (a.validationUrl) {
                 html += '<div style="margin-top:8px;"><button class="btn btn-primary" style="padding:4px 10px;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;" data-action="open-url" data-url="' + escHtml(a.validationUrl) + '">\u2197 Verify Account in Google</button></div>';
             }
             html += '</div>';
-        } else {
+        } else if (quotaGroups.length === 0) {
             html += '<div class="acct-err" style="color:var(--muted)">No quota data available</div>';
         }
         html += '</div></div>';

@@ -1,12 +1,13 @@
 import * as https from 'https';
 import {
-    FETCH_AVAILABLE_MODELS_ENDPOINTS, QUOTA_API_ENDPOINTS,
+    FETCH_AVAILABLE_MODELS_ENDPOINTS, QUOTA_API_ENDPOINTS, QUOTA_SUMMARY_ENDPOINTS,
     LOAD_CODE_ASSIST_ENDPOINTS, MODEL_DISPLAY_NAMES, USER_AGENT,
     DEFAULT_LS_VERSION, DEFAULT_AGY_CL,
 } from '../constants';
-import { QuotaModel, QuotaResult, HttpError } from '../types';
+import { QuotaModel, QuotaResult, QuotaSummaryGroup, HttpError } from '../types';
 import { cleanModelDisplayName } from '../shared/helpers';
 import { collectBody } from '../utils/http';
+import { parseQuotaSummary } from '../utils/lsTypes';
 import { findLiveHub } from './standaloneAuth';
 
 export class QuotaApiService {
@@ -19,17 +20,18 @@ export class QuotaApiService {
         // 1. Get tier info and projectId
         const { projectId, tier, tierName } = await this.loadProjectInfo(accessToken);
 
-        // 2. Prefer fetchAvailableModels (includes agentModelSorts matching the IDE chat selector)
-        const availRes = await this.postWithFallback(
-            FETCH_AVAILABLE_MODELS_ENDPOINTS, { project: projectId }, accessToken,
-        );
+        // 2. Fetch available models + multi-window quota summary in parallel
+        const [availRes, quotaGroups] = await Promise.all([
+            this.postWithFallback(FETCH_AVAILABLE_MODELS_ENDPOINTS, { project: projectId }, accessToken),
+            this.fetchQuotaSummary(projectId, accessToken),
+        ]);
         if (availRes.forbidden) {
-            return { ...availRes.forbidden, tier, tierName };
+            return { ...availRes.forbidden, quotaGroups, tier, tierName };
         }
         if (availRes.data?.models) {
             const models = this.parseAvailableModels(availRes.data);
             if (models.length > 0) {
-                return { models, tier, tierName, isForbidden: false, isError: false };
+                return { models, quotaGroups, tier, tierName, isForbidden: false, isError: false };
             }
         }
 
@@ -38,17 +40,29 @@ export class QuotaApiService {
             QUOTA_API_ENDPOINTS, { project: projectId }, accessToken,
         );
         if (quotaRes.forbidden) {
-            return { ...quotaRes.forbidden, tier, tierName };
+            return { ...quotaRes.forbidden, quotaGroups, tier, tierName };
         }
         if (!quotaRes.data) {
-            return { models: [], tier, tierName, isForbidden: false, isError: true, errorMessage: 'All endpoints exhausted' };
+            return { models: [], quotaGroups, tier, tierName, isForbidden: false, isError: true, errorMessage: 'All endpoints exhausted' };
         }
 
         const models = this.parseBuckets(quotaRes.data.buckets || []);
-        return { models, tier, tierName, isForbidden: false, isError: false };
+        return { models, quotaGroups, tier, tierName, isForbidden: false, isError: false };
     }
 
     // --- Private ---
+
+    private async fetchQuotaSummary(projectId: string, accessToken: string): Promise<QuotaSummaryGroup[]> {
+        try {
+            const res = await this.postWithFallback(
+                QUOTA_SUMMARY_ENDPOINTS, { project: projectId }, accessToken,
+            );
+            if (res.forbidden || !res.data) return [];
+            return parseQuotaSummary(res.data);
+        } catch {
+            return [];
+        }
+    }
 
     private async postWithFallback(
         endpoints: string[],

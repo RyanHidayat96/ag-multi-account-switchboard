@@ -1,7 +1,8 @@
 import * as path from 'path';
-import { ServerInfo } from '../types';
+import { ServerInfo, QuotaSummaryGroup } from '../types';
 import { isWindows, CASCADE_PROBE_TIMEOUT_MS } from '../constants';
 import { callLsJson, findCandidates, getListeningPortsMap, getHubWorkspaceMap } from '../utils/lsClient';
+import { parseQuotaSummary } from '../utils/lsTypes';
 import { listLiveHubs, HubInfo } from './standaloneAuth';
 import { createLogger } from '../utils/logger';
 
@@ -169,6 +170,18 @@ export class ServerDiscoveryService {
         return callLsJson(serverInfo, 'GetUserStatus', {
             metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
         }, CASCADE_PROBE_TIMEOUT_MS);
+    }
+
+    /** Fetch RetrieveUserQuotaSummary from the local language server (5h/weekly/tier buckets) */
+    async fetchLocalQuotaSummary(serverInfo: ServerInfo): Promise<QuotaSummaryGroup[]> {
+        try {
+            const resp = await callLsJson(serverInfo, 'RetrieveUserQuotaSummary', {
+                metadata: { ideName: 'antigravity', extensionName: 'antigravity', locale: 'en' },
+            }, CASCADE_PROBE_TIMEOUT_MS);
+            return parseQuotaSummary(resp);
+        } catch {
+            return [];
+        }
     }
 
     /** Quick probe to validate a server candidate */
