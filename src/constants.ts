@@ -64,8 +64,12 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
 export const SECRETS_PREFIX = 'ag.account.';
 export const ACCOUNTS_LIST_KEY = 'ag.trackedAccounts';
 
+// Build baseline for Antigravity IDE v1.13.0 / agy v1.5.20 / lsVersion 2.36.0
+export const DEFAULT_LS_VERSION = '2.36.0';
+export const DEFAULT_AGY_CL = '1031873201';
+
 // User-Agent for API requests (must match agy --hub format so backend returns Gemini 4 / full model catalog)
-export const USER_AGENT = 'antigravity/hub/2.34.0 (aidev_client; os_type=windows; arch=amd64; cl=1026970498)';
+export const USER_AGENT = `antigravity/hub/${DEFAULT_LS_VERSION} (aidev_client; os_type=windows; arch=amd64; cl=${DEFAULT_AGY_CL})`;
 
 /** Minimum UI refresh polling interval */
 export const POLL_INTERVAL_MS = 60 * 1000;

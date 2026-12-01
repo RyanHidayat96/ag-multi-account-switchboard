@@ -2,6 +2,7 @@ import * as https from 'https';
 import {
     FETCH_AVAILABLE_MODELS_ENDPOINTS, QUOTA_API_ENDPOINTS,
     LOAD_CODE_ASSIST_ENDPOINTS, MODEL_DISPLAY_NAMES, USER_AGENT,
+    DEFAULT_LS_VERSION, DEFAULT_AGY_CL,
 } from '../constants';
 import { QuotaModel, QuotaResult, HttpError } from '../types';
 import { cleanModelDisplayName } from '../shared/helpers';
@@ -240,10 +241,10 @@ export class QuotaApiService {
     }
 
     private buildUserAgent(): string {
-        const ver = findLiveHub()?.lsVersion || '2.34.0';
+        const ver = findLiveHub()?.lsVersion || DEFAULT_LS_VERSION;
         const osType = process.platform === 'win32' ? 'windows' : process.platform;
         const arch = process.arch === 'x64' ? 'amd64' : process.arch;
-        return `antigravity/hub/${ver} (aidev_client; os_type=${osType}; arch=${arch}; cl=1026970498)`;
+        return `antigravity/hub/${ver} (aidev_client; os_type=${osType}; arch=${arch}; cl=${DEFAULT_AGY_CL})`;
     }
 
     private postJson(endpoint: string, body: any, accessToken: string): Promise<any> {

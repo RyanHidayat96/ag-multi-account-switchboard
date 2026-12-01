@@ -56,6 +56,7 @@ import {
 import { createLogger } from '../utils/logger';
 import { AICODE_SCOPE } from '../constants';
 import { GoogleAuthService } from './googleAuth';
+import { readKeyringRaw, writeKeyringRaw } from './keyringStore';
 
 const log = createLogger('StandaloneAuth');
 
@@ -70,6 +71,7 @@ export interface StandaloneToken {
     accessToken: string;
     refreshToken: string;
     expiry: string;
+    email?: string;
 }
 
 export interface HubInfo {
@@ -115,6 +117,20 @@ export function readStandaloneToken(): StandaloneToken | null {
     }
 }
 
+/** Read the current active standalone credential (OS keyring first, file fallback). */
+export async function readActiveStandaloneToken(): Promise<StandaloneToken | null> {
+    try {
+        const keyringRaw = await readKeyringRaw();
+        if (keyringRaw) {
+            const parsed = parseStandaloneTokenDocument(keyringRaw);
+            if (parsed) return parsed;
+        }
+    } catch {
+        // Fall through to disk file
+    }
+    return readStandaloneToken();
+}
+
 /**
  * Parse the credential document in EITHER shape:
  *
@@ -123,6 +139,7 @@ export function readStandaloneToken(): StandaloneToken | null {
  *
  *   2.x (what the hub writes itself) — nested under `token`:
  *     { "token": { "access_token": "...", "token_type": "Bearer", ... },
+ *       "auth_method": "consumer", "id_token_email": "...",
  *       "aicode_scope_sign_out_attempted_at": 0 }
  *
  * Exported for tests / diagnostics; never logs the values.
@@ -143,8 +160,9 @@ export function parseStandaloneTokenDocument(raw: string): StandaloneToken | nul
         inner.refresh_token ?? inner.refreshToken ?? parsed.refresh_token ?? parsed.refreshToken ?? '',
     );
     const expiry = String(inner.expiry ?? inner.expiryDate ?? parsed.expiry ?? parsed.expiryDate ?? '');
+    const email = String(parsed.id_token_email ?? parsed.email ?? '').trim() || undefined;
     if (!accessToken) return null;
-    return { accessToken, refreshToken, expiry };
+    return { accessToken, refreshToken, expiry, email };
 }
 
 /** RFC3339 UTC without milliseconds — the format the hub writes itself. */
@@ -162,8 +180,14 @@ function toHubExpiry(expiry: number): string {
     return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+function toTtlSeconds(expiry: number): number {
+    if (!Number.isFinite(expiry) || expiry <= 0) return 3600;
+    const expirySecs = expiry > 1e11 ? Math.floor(expiry / 1000) : Math.floor(expiry);
+    return Math.max(60, expirySecs - Math.floor(Date.now() / 1000));
+}
+
 /**
- * Write the credential file consumed by the hub at startup.
+ * Write the credential file consumed by the hub at startup (fallback / pre-1.5.20).
  *
  * @param expiryEpochSeconds expiry of accessToken in epoch SECONDS (same unit as
  *   USS `expiryDateSeconds`). Epoch ms is tolerated for safety.
@@ -172,6 +196,7 @@ export function writeStandaloneToken(input: {
     accessToken: string;
     refreshToken: string;
     expiryEpochSeconds: number;
+    email?: string;
 }): boolean {
     const { accessToken, refreshToken } = input;
     if (!accessToken) {
@@ -184,22 +209,18 @@ export function writeStandaloneToken(input: {
     }
 
     // ── 2.x schema ───────────────────────────────────────────────────
-    // The updated hub unmarshals this file into a struct whose token lives
-    // under `token` (json:"token,omitempty") plus a sign-out marker
-    // (json:"aicode_scope_sign_out_attempted_at,omitempty"). Go's
-    // encoding/json IGNORES unknown fields and leaves missing ones nil, so
-    // the old flat document parsed "successfully" into Token == nil — the hub
-    // then reported "You are not logged into Antigravity" with no error,
-    // which is exactly why a switch looked like it did nothing.
-    // The flat keys are mirrored for older readers (Go ignores extras).
     const expiryRfc = toHubExpiry(input.expiryEpochSeconds);
+    const expiresIn = toTtlSeconds(input.expiryEpochSeconds);
     const payload = {
         token: {
             access_token: accessToken,
             token_type: 'Bearer',
             refresh_token: refreshToken ?? '',
             expiry: expiryRfc,
+            expires_in: expiresIn,
         },
+        auth_method: 'consumer',
+        ...(input.email ? { id_token_email: input.email } : {}),
         // Non-zero means "a scope sign-out was already attempted"; the hub's
         // heal/refresh path skips refresh while this is set (MarkAICodeScopeSignOutAttempted).
         aicode_scope_sign_out_attempted_at: 0,
@@ -211,10 +232,6 @@ export function writeStandaloneToken(input: {
 
     try {
         fs.mkdirSync(path.dirname(STANDALONE_TOKEN_PATH), { recursive: true });
-        // Keep a dedicated rollback copy of the previous credential. The
-        // `.bak` sibling is NOT used for rollback: some builds read it when
-        // the main file is missing, so it must carry the SAME credential as
-        // the main file or a stale copy can win.
         if (fs.existsSync(STANDALONE_TOKEN_PATH)) {
             try {
                 fs.copyFileSync(STANDALONE_TOKEN_PATH, STANDALONE_TOKEN_ROLLBACK_PATH);
@@ -227,7 +244,6 @@ export function writeStandaloneToken(input: {
         const tmp = `${STANDALONE_TOKEN_PATH}.tmp`;
         fs.writeFileSync(tmp, body, { mode: 0o600 });
         fs.renameSync(tmp, STANDALONE_TOKEN_PATH);
-        // Mirror into .bak in the same transaction (see comment above).
         fs.writeFileSync(STANDALONE_TOKEN_BACKUP_PATH, body, { mode: 0o600 });
         log.info(`standalone token written (nested 2.x shape, expiry=${expiryRfc}, refresh_token=${refreshToken ? 'present' : 'MISSING'})`);
         return true;
@@ -235,6 +251,46 @@ export function writeStandaloneToken(input: {
         log.error('writeStandaloneToken failed:', e?.message);
         return false;
     }
+}
+
+/**
+ * Write standalone credentials to BOTH OS Keyring (`gemini:antigravity`, primary
+ * in agy >= 1.5.x) and the fallback disk file (`~/.gemini/jetski-standalone-oauth-token`).
+ *
+ * Keyring uses a compact payload without legacy flat mirror keys to stay well
+ * below Windows CredWrite's 2560-byte CRED_MAX_CREDENTIAL_BLOB_SIZE limit.
+ */
+export async function writeStandaloneCredentials(input: {
+    accessToken: string;
+    refreshToken: string;
+    expiryEpochSeconds: number;
+    email?: string;
+}): Promise<{ keyringWrote: boolean; fileWrote: boolean }> {
+    const { accessToken, refreshToken } = input;
+    if (!accessToken) {
+        log.warn('writeStandaloneCredentials: empty access_token — refusing to write');
+        return { keyringWrote: false, fileWrote: false };
+    }
+
+    const expiryRfc = toHubExpiry(input.expiryEpochSeconds);
+    const expiresIn = toTtlSeconds(input.expiryEpochSeconds);
+    const compactPayload = JSON.stringify({
+        token: {
+            access_token: accessToken,
+            token_type: 'Bearer',
+            refresh_token: refreshToken ?? '',
+            expiry: expiryRfc,
+            expires_in: expiresIn,
+        },
+        auth_method: 'consumer',
+        ...(input.email ? { id_token_email: input.email } : {}),
+        aicode_scope_sign_out_attempted_at: 0,
+    });
+
+    const keyringWrote = await writeKeyringRaw(compactPayload);
+    const fileWrote = writeStandaloneToken(input);
+    log.info(`credentials synced (keyring=${keyringWrote}, file=${fileWrote}, expiry=${expiryRfc})`);
+    return { keyringWrote, fileWrote };
 }
 
 // ─── Hub discovery ───────────────────────────────────────────────────
@@ -284,21 +340,26 @@ function listHubInfos(): HubInfo[] {
     return out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+/** All live hubs from daemon/hub_*.json, newest first and deduped by PID. */
+export function listLiveHubs(): HubInfo[] {
+    const seen = new Set<number>();
+    const out: HubInfo[] = [];
+    for (const hub of listHubInfos()) {
+        if (seen.has(hub.pid) || !isPidAlive(hub.pid)) continue;
+        seen.add(hub.pid);
+        out.push(hub);
+    }
+    return out;
+}
+
 /** The hub that is currently running, or null. */
 export function findLiveHub(): HubInfo | null {
-    for (const hub of listHubInfos()) {
-        if (isPidAlive(hub.pid)) return hub;
-    }
-    return null;
+    return listLiveHubs()[0] ?? null;
 }
 
 /** Live hub PIDs (from daemon files) — deduped. */
 export function listLiveHubPids(): number[] {
-    const pids = new Set<number>();
-    for (const hub of listHubInfos()) {
-        if (isPidAlive(hub.pid)) pids.add(hub.pid);
-    }
-    return [...pids];
+    return listLiveHubs().map(h => h.pid);
 }
 
 // ─── Hub RPC (plain http, no cert juggling) ──────────────────────────
@@ -485,13 +546,17 @@ export async function applyAccountToHub(
         }
     }
 
-    const wrote = writeStandaloneToken({
+    const { keyringWrote, fileWrote } = await writeStandaloneCredentials({
         accessToken: account.accessToken,
         refreshToken: account.refreshToken,
         expiryEpochSeconds: account.expiryEpochSeconds,
+        email: account.email,
     });
-    if (!wrote) {
-        return { wrote: false, restarted: false, hubAbsent: false, error: 'token file write failed' };
+    if (!keyringWrote && !fileWrote) {
+        return { wrote: false, restarted: false, hubAbsent: false, error: 'keyring and token file writes both failed' };
+    }
+    if (!keyringWrote) {
+        log.warn('applyAccountToHub: keyring write failed — hub may stay on previous account if OS keyring is prioritized');
     }
 
     if (opts.skipRestart) {

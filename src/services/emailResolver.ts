@@ -11,14 +11,26 @@ import { extractStringField } from '../shared/protobuf';
 import { createLogger } from '../utils/logger';
 import { getUSS } from '../utils/uss';
 import { dbGet } from '../shared/db';
+import { findLiveHub, probeHubEmail } from './standaloneAuth';
 
 const log = createLogger('EmailResolver');
 
 export class EmailResolver {
-    /** Read active IDE email from USS API or antigravityAuthStatus */
+    /** Read active IDE email from live hub, USS API, or antigravityAuthStatus */
     async getActiveEmail(): Promise<string> {
         try {
-            // Try USS API first (in-memory, most accurate)
+            // Strategy 1: Live `agy --hub` RPC (SSOT on Antigravity 2.x / v1.13+)
+            const hub = findLiveHub();
+            if (hub) {
+                const email = await probeHubEmail(hub);
+                if (email) return email;
+            }
+        } catch (e: any) {
+            log.warn('Hub email read failed:', e?.message);
+        }
+
+        try {
+            // Strategy 2: USS API (in-memory)
             const uss = getUSS();
             if (uss?.UserStatus?.getUserStatus) {
                 const statusBinary = await uss.UserStatus.getUserStatus();

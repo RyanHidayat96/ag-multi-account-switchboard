@@ -208,7 +208,8 @@ export class QuotaManager {
         if (!forceRefresh && this.cachedServer && Date.now() - this.cachedServer.ts < QuotaManager.SERVER_CACHE_TTL) {
             return this.cachedServer.info;
         }
-        const info = await this.serverDiscovery.discover(this.getWorkspaceId()).catch(() => null);
+        const workspaceFsPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        const info = await this.serverDiscovery.discover(this.getWorkspaceId(), workspaceFsPath).catch(() => null);
         this.cachedServer = { info, ts: Date.now() };
         return info;
     }

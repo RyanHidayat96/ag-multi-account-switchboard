@@ -25,7 +25,7 @@ import {
     LS_REQUEST_TIMEOUT_MS, DEFAULT_LS_TIMEOUT_MS,
 } from '../constants';
 import { collectBuffer } from './http';
-import { findLiveHub } from '../services/standaloneAuth';
+import { listLiveHubs } from '../services/standaloneAuth';
 
 const execAsync = promisify(exec);
 
@@ -68,6 +68,45 @@ export interface LsCandidate {
     csrfToken: string;
     wsId?: string;
     httpsPort?: number;
+}
+
+/**
+ * Map live `agy` hub PIDs to their `--add-dir` workspace folder path.
+ * Used for multi-window hub selection in v1.5.2+ where `--csrf_token` is no
+ * longer present on the command line (endpoint + CSRF live in hub_*.json).
+ * Never throws — returns an empty Map on failure.
+ */
+export async function getHubWorkspaceMap(): Promise<Map<number, string>> {
+    const map = new Map<number, string>();
+    try {
+        let lines: string[] = [];
+        if (isWindows) {
+            const ps = `powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agy.exe' } | ForEach-Object { ($_.ProcessId.ToString() + '|||' + $_.CommandLine) }"`;
+            const { stdout } = await execAsync(ps, { timeout: PROCESS_EXEC_TIMEOUT_MS });
+            lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
+        } else {
+            const { stdout } = await execAsync(
+                `ps -A -ww -o pid,args | grep -E "agy(\\.exe)?\\s+--hub|--hub-port=" | grep -v grep`,
+                { timeout: LSOF_EXEC_TIMEOUT_MS },
+            );
+            lines = stdout.split('\n').map(l => {
+                const m = l.trim().match(/^(\d+)\s+(.*)$/);
+                return m ? `${m[1]}|||${m[2]}` : '';
+            }).filter(Boolean);
+        }
+
+        for (const line of lines) {
+            const sepIdx = line.indexOf('|||');
+            if (sepIdx <= 0) continue;
+            const pid = parseInt(line.substring(0, sepIdx).trim(), 10);
+            if (!Number.isFinite(pid) || pid <= 0) continue;
+            const cmdLine = line.substring(sepIdx + 3);
+            const dirMatch = cmdLine.match(/--add-dir(?:=|\s+)(?:"([^"]+)"|(\S+))/);
+            const dir = (dirMatch?.[1] || dirMatch?.[2] || '').trim();
+            if (dir) map.set(pid, dir);
+        }
+    } catch { /* non-fatal: multi-window tie-breaking degrades to newest hub */ }
+    return map;
 }
 
 /**
@@ -249,20 +288,23 @@ export async function findLSEndpoints(): Promise<LsEndpoint[]> {
         const endpoints: LsEndpoint[] = [];
 
         // ── Post-2.x auth/RPC owner: `agy --hub` ──────────────────────────
-        // The hub publishes its own endpoint in
+        // Each hub publishes its own endpoint in
         // ~/.gemini/antigravity/daemon/hub_<httpPort>.json (pid + csrf), so no
-        // process scan or port probing is needed. It is authoritative for
-        // auth calls (GetUserStatus / registerGdmUser / poll), hence first.
-        const hub = findLiveHub();
-        if (hub && hub.httpPort > 0) {
-            endpoints.push({
-                port: hub.httpPort,
-                csrf: hub.csrfToken,
-                protocol: 'http',
-                pid: String(hub.pid),
-            });
+        // process scan or port probing is needed (and CLI >= 1.5.2 omits --csrf_token
+        // from argv). It is authoritative for auth calls, hence first.
+        const hubs = listLiveHubs();
+        const hubPids = new Set<string>();
+        for (const hub of hubs) {
+            hubPids.add(String(hub.pid));
+            if (hub.httpPort > 0) {
+                endpoints.push({
+                    port: hub.httpPort,
+                    csrf: hub.csrfToken,
+                    protocol: 'http',
+                    pid: String(hub.pid),
+                });
+            }
         }
-        const hubPid = hub ? String(hub.pid) : undefined;
 
         const candidates = await findCandidates();
         if (candidates.length === 0) return endpoints;
@@ -271,7 +313,7 @@ export async function findLSEndpoints(): Promise<LsEndpoint[]> {
 
         for (const cand of candidates) {
             // Already covered by the daemon-file entry above.
-            if (hubPid && cand.pid === hubPid) continue;
+            if (hubPids.has(cand.pid)) continue;
 
             if (cand.httpsPort) {
                 endpoints.push({

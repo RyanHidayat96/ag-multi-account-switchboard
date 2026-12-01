@@ -12,6 +12,7 @@ import { getUSS } from '../utils/uss';
 import { readFields, extractField, extractStringField } from '../shared/protobuf';
 import { dbGet } from '../shared/db';
 import { createLogger } from '../utils/logger';
+import { readActiveStandaloneToken } from './standaloneAuth';
 
 const log = createLogger('ActiveAccountCapturer');
 
@@ -32,8 +33,8 @@ export class ActiveAccountCapturer {
      */
     async capture(emailHint?: string, nameHint?: string): Promise<CapturedAccountData | null> {
         try {
-            // 1. Get tokens (USS API first, fallback to DB)
-            const tokenInfo = await this.getTokens();
+            // 1. Get tokens (OS keyring / standalone file first, then USS / DB)
+            const tokenInfo = await this.getTokens(emailHint);
             if (!tokenInfo || !tokenInfo.refreshToken) {
                 log.warn('Could not extract refresh token for active account');
                 return null;
@@ -68,10 +69,34 @@ export class ActiveAccountCapturer {
     }
 
     /**
-     * Retrieve active tokens from USS in-memory API or state.vscdb
+     * Retrieve active tokens from OS keyring / standalone token file, USS API, or state.vscdb.
      */
-    private async getTokens(): Promise<{ accessToken: string; refreshToken: string; expiryDateSeconds: number } | null> {
-        // Strategy A: USS API
+    private async getTokens(emailHint?: string): Promise<{ accessToken: string; refreshToken: string; expiryDateSeconds: number } | null> {
+        // Strategy A: Active standalone credential (OS keyring → file) — primary in 2.x
+        try {
+            const standalone = await readActiveStandaloneToken();
+            if (standalone?.refreshToken) {
+                const emailMatches = !emailHint || !standalone.email
+                    || standalone.email.toLowerCase() === emailHint.toLowerCase();
+                if (emailMatches) {
+                    const parsedExpiry = standalone.expiry ? Math.floor(new Date(standalone.expiry).getTime() / 1000) : NaN;
+                    const expiryDateSeconds = Number.isFinite(parsedExpiry) && parsedExpiry > 0
+                        ? parsedExpiry
+                        : Math.floor(Date.now() / 1000) + 3600;
+                    log.info('Tokens captured via standalone credential store');
+                    return {
+                        accessToken: standalone.accessToken,
+                        refreshToken: standalone.refreshToken,
+                        expiryDateSeconds,
+                    };
+                }
+                log.warn(`Standalone credential email (${standalone.email}) != hint (${emailHint}) — trying USS/DB`);
+            }
+        } catch (e: any) {
+            log.warn('Standalone token extraction failed:', e?.message);
+        }
+
+        // Strategy B: USS API
         try {
             const uss = getUSS();
             if (uss?.OAuthPreferences?.getOAuthTokenInfo) {

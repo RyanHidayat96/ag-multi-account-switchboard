@@ -81,7 +81,9 @@ export function createLogger(module: string) {
         const suffix = args.length > 0 ? ' ' + args.map(a => a instanceof Error ? a.message : String(a)).join(' ') : '';
         const line = `[${timestamp}] [${label}] [${module}] ${msg}${suffix}`;
 
-        outputChannel?.appendLine(line);
+        try {
+            outputChannel?.appendLine(line);
+        } catch { /* channel may already be closed during extension deactivation */ }
 
         // DIAG level → write to diagnostic sink (separate from normal file sink)
         if (level === LogLevel.DIAG && diagSinkPath) {
