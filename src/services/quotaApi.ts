@@ -115,8 +115,10 @@ export function parseLoadCodeAssistEligibility(res: any): {
 
         const validationEntry = normalized.find(t => t.reasonCode === 'VALIDATION_REQUIRED' || !!t.validationUrl);
         const hasActiveTier = !!(res?.currentTier || res?.paidTier);
-        const blocked = (!hasActiveTier && normalized.length > 0) ||
-            (!hasProjectId && !!validationEntry && (validationEntry.reasonCode === 'VALIDATION_REQUIRED' || !!validationEntry.validationUrl));
+        const hasExplicitValidation = !!(
+            validationEntry && (validationEntry.reasonCode === 'VALIDATION_REQUIRED' || !!validationEntry.validationUrl)
+        );
+        const blocked = (!hasActiveTier && normalized.length > 0) || hasExplicitValidation;
 
         if (blocked && normalized.length > 0) {
             const entry = validationEntry || normalized[0];
@@ -158,6 +160,21 @@ export class QuotaApiService {
             if (!info.eligibility.eligible) {
                 return info.eligibility;
             }
+            const summaryRes = await this.fetchQuotaSummary(
+                info.projectId || 'cloudaicompanion-enterprise',
+                accessToken,
+            );
+            if (summaryRes.forbidden) {
+                return {
+                    eligible: false,
+                    needsVerification: !!summaryRes.forbidden.needsVerification,
+                    reasonCode: summaryRes.forbidden.reasonCode
+                        || (summaryRes.forbidden.needsVerification ? 'VALIDATION_REQUIRED' : undefined),
+                    message: summaryRes.forbidden.errorMessage,
+                    validationUrl: summaryRes.forbidden.validationUrl,
+                    learnMoreUrl: summaryRes.forbidden.learnMoreUrl,
+                };
+            }
             if (!info.tier && !info.hasProjectId) {
                 const probe = await this.postWithFallback(
                     FETCH_AVAILABLE_MODELS_ENDPOINTS,
@@ -168,7 +185,8 @@ export class QuotaApiService {
                     return {
                         eligible: false,
                         needsVerification: !!probe.forbidden.needsVerification,
-                        reasonCode: probe.forbidden.needsVerification ? 'VALIDATION_REQUIRED' : undefined,
+                        reasonCode: probe.forbidden.reasonCode
+                            || (probe.forbidden.needsVerification ? 'VALIDATION_REQUIRED' : undefined),
                         message: probe.forbidden.errorMessage,
                         validationUrl: probe.forbidden.validationUrl,
                         learnMoreUrl: probe.forbidden.learnMoreUrl,
@@ -203,16 +221,33 @@ export class QuotaApiService {
         }
 
         // 2. Fetch available models + multi-window quota summary in parallel
-        const [availRes, quotaGroups] = await Promise.all([
+        const [availRes, summaryRes] = await Promise.all([
             this.postWithFallback(FETCH_AVAILABLE_MODELS_ENDPOINTS, { project: projectId }, accessToken),
             this.fetchQuotaSummary(projectId, accessToken),
         ]);
+        const quotaGroups = summaryRes.quotaGroups;
+        const summaryForbidden = summaryRes.forbidden;
         if (availRes.forbidden) {
             return { ...availRes.forbidden, quotaGroups, tier, tierName };
         }
         if (availRes.data?.models) {
             const models = this.parseAvailableModels(availRes.data);
             if (models.length > 0) {
+                if (summaryForbidden) {
+                    return {
+                        models,
+                        quotaGroups,
+                        tier,
+                        tierName,
+                        isForbidden: true,
+                        needsVerification: summaryForbidden.needsVerification,
+                        reasonCode: summaryForbidden.reasonCode,
+                        isError: false,
+                        errorMessage: summaryForbidden.errorMessage,
+                        validationUrl: summaryForbidden.validationUrl,
+                        learnMoreUrl: summaryForbidden.learnMoreUrl,
+                    };
+                }
                 return { models, quotaGroups, tier, tierName, isForbidden: false, isError: false };
             }
         }
@@ -225,24 +260,48 @@ export class QuotaApiService {
             return { ...quotaRes.forbidden, quotaGroups, tier, tierName };
         }
         if (!quotaRes.data) {
+            if (summaryForbidden) {
+                return { ...summaryForbidden, quotaGroups, tier, tierName };
+            }
             return { models: [], quotaGroups, tier, tierName, isForbidden: false, isError: true, errorMessage: 'All endpoints exhausted' };
         }
 
         const models = this.parseBuckets(quotaRes.data.buckets || []);
+        if (summaryForbidden) {
+            return {
+                models,
+                quotaGroups,
+                tier,
+                tierName,
+                isForbidden: true,
+                needsVerification: summaryForbidden.needsVerification,
+                reasonCode: summaryForbidden.reasonCode,
+                isError: false,
+                errorMessage: summaryForbidden.errorMessage,
+                validationUrl: summaryForbidden.validationUrl,
+                learnMoreUrl: summaryForbidden.learnMoreUrl,
+            };
+        }
         return { models, quotaGroups, tier, tierName, isForbidden: false, isError: false };
     }
 
     // --- Private ---
 
-    private async fetchQuotaSummary(projectId: string, accessToken: string): Promise<QuotaSummaryGroup[]> {
+    private async fetchQuotaSummary(projectId: string, accessToken: string): Promise<{
+        quotaGroups: QuotaSummaryGroup[];
+        forbidden?: Pick<QuotaResult, 'models' | 'isForbidden' | 'needsVerification' | 'reasonCode' | 'isError' | 'errorMessage' | 'validationUrl' | 'learnMoreUrl'>;
+    }> {
         try {
             const res = await this.postWithFallback(
                 QUOTA_SUMMARY_ENDPOINTS, { project: projectId }, accessToken,
             );
-            if (res.forbidden || !res.data) return [];
-            return parseQuotaSummary(res.data);
+            if (res.forbidden) {
+                return { quotaGroups: [], forbidden: res.forbidden };
+            }
+            if (!res.data) return { quotaGroups: [] };
+            return { quotaGroups: parseQuotaSummary(res.data) };
         } catch {
-            return [];
+            return { quotaGroups: [] };
         }
     }
 
