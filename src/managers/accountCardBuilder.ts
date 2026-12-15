@@ -3,7 +3,7 @@
  * No state, no side effects, easily testable. Renderer does zero logic.
  */
 
-import { AccountQuota, AccountCard, ModelCard, LocalQuotaData } from '../types';
+import { AccountQuota, AccountCard, AccountStatusBadge, ModelCard, LocalQuotaData, QuotaSummaryGroup } from '../types';
 import { shortModelName, normalizeModelKey, cleanModelDisplayName } from '../shared/helpers';
 import { parseUserTier, parsePlanStatus } from '../utils/lsTypes';
 
@@ -82,6 +82,94 @@ function resolveLabel(apiKey: string, labelMap: Map<string, string>): string {
     return cleanModelDisplayName(shortModelName(apiKey));
 }
 
+const BLOCKED_REASON_LABELS: Record<string, string> = {
+    UNSUPPORTED_LOCATION: 'REGION',
+    UNKNOWN_LOCATION: 'REGION',
+    RESTRICTED_AGE: 'AGE',
+    GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT: 'TOS',
+    DASHER_USER: 'WORKSPACE',
+    RESTRICTED_DASHER_USER: 'WORKSPACE',
+    BYOID_USER: 'WORKSPACE',
+};
+
+const REAUTH_ERROR_RE = /invalid_grant|http\s*401|\b401\b|unauthenticated|no tokens found|corrupted token/i;
+
+/**
+ * Pure classification for whether an account is ready to use or needs attention.
+ * Healthy ready accounts return undefined (no visual clutter).
+ */
+export function resolveAccountStatusBadge(input: {
+    needsVerification?: boolean;
+    validationUrl?: string;
+    isForbidden?: boolean;
+    isError?: boolean;
+    missingAicodeScope?: boolean;
+    reasonCode?: string;
+    errorMessage?: string;
+    models: ModelCard[];
+    quotaGroups?: QuotaSummaryGroup[];
+}): AccountStatusBadge | undefined {
+    if (input.needsVerification || input.validationUrl || input.reasonCode === 'VALIDATION_REQUIRED') {
+        return {
+            kind: 'verify',
+            label: 'VERIFY',
+            detail: input.errorMessage || 'Verification required',
+        };
+    }
+
+    if (input.isError && REAUTH_ERROR_RE.test(input.errorMessage || '')) {
+        return {
+            kind: 'reauth',
+            label: 'RE-LOGIN',
+            detail: 'Token expired or revoked — re-login required',
+        };
+    }
+
+    if (input.missingAicodeScope) {
+        return {
+            kind: 'scope',
+            label: 'NO SCOPE',
+            detail: 'Missing aicode scope — re-login required to switch',
+        };
+    }
+
+    if (input.isForbidden) {
+        const reason = (input.reasonCode || '').trim().toUpperCase();
+        return {
+            kind: 'blocked',
+            label: BLOCKED_REASON_LABELS[reason] || 'BLOCKED',
+            detail: input.errorMessage || 'Account not eligible for Antigravity',
+        };
+    }
+
+    if (input.isError) {
+        return {
+            kind: 'error',
+            label: 'ERROR',
+            detail: input.errorMessage || 'Connection error',
+        };
+    }
+
+    const numericBuckets: number[] = [];
+    for (const g of (input.quotaGroups || [])) {
+        for (const b of (g.buckets || [])) {
+            if (typeof b.pct === 'number') numericBuckets.push(b.pct);
+        }
+    }
+
+    const allModelsExhausted = input.models.length > 0 && input.models.every(m => m.pct <= 0);
+    const allBucketsExhausted = input.models.length === 0 && numericBuckets.length > 0 && numericBuckets.every(p => p <= 0);
+    if (allModelsExhausted || allBucketsExhausted) {
+        return {
+            kind: 'exhausted',
+            label: 'LIMIT',
+            detail: 'All model quotas at 0% until reset',
+        };
+    }
+
+    return undefined;
+}
+
 export function buildAccountCards(
     localData: LocalQuotaData | null,
     trackedQuotas: AccountQuota[],
@@ -131,6 +219,15 @@ export function buildAccountCards(
             t => (t.account.email || '').toLowerCase() === localEmail
         );
 
+        const localQuotaGroups = (localData?.quotaGroups && localData.quotaGroups.length > 0)
+            ? localData.quotaGroups
+            : (matchingTracked?.quotaGroups || []);
+        const localBadge = resolveAccountStatusBadge({
+            missingAicodeScope: matchingTracked?.missingAicodeScope,
+            models,
+            quotaGroups: localQuotaGroups,
+        });
+
         cards.push({
             email: status.email || 'active-local',
             name: matchingTracked?.account.name || status.name,
@@ -139,9 +236,7 @@ export function buildAccountCards(
             isTransitioning,
             pendingEmail: isTransitioning ? activeEmailRaw : undefined,
             models,
-            quotaGroups: (localData?.quotaGroups && localData.quotaGroups.length > 0)
-                ? localData.quotaGroups
-                : (matchingTracked?.quotaGroups || []),
+            quotaGroups: localQuotaGroups,
             bottleneck: bottleneckModel,
             tierName: userTier.name,
             tierId: userTier.id,
@@ -152,6 +247,7 @@ export function buildAccountCards(
             flowCreditsMax: planStatus.planInfo.monthlyFlowCredits,
             resetTime: bottleneckModel?.resetTime || models[0]?.resetTime || '',
             isError: false,
+            statusBadge: localBadge,
             selectedModels,
             isLocal: true,
         });
@@ -177,6 +273,20 @@ export function buildAccountCards(
 
         const bottleneckModel = models.length > 0 ? models.reduce((a, b) => a.pct < b.pct ? a : b) : null;
 
+        const needsVerify = !!(trackedQuota.needsVerification || trackedQuota.validationUrl);
+        const remoteErrorMsg = trackedQuota.errorMessage || (trackedQuota.isForbidden ? 'Access forbidden' : '');
+        const remoteBadge = resolveAccountStatusBadge({
+            needsVerification: needsVerify,
+            validationUrl: trackedQuota.validationUrl,
+            isForbidden: trackedQuota.isForbidden,
+            isError: trackedQuota.isError,
+            missingAicodeScope: trackedQuota.missingAicodeScope,
+            reasonCode: trackedQuota.reasonCode,
+            errorMessage: remoteErrorMsg,
+            models,
+            quotaGroups: trackedQuota.quotaGroups || [],
+        });
+
         cards.push({
             email: trackedQuota.account.email || 'Unknown',
             name: trackedQuota.account.name,
@@ -188,8 +298,11 @@ export function buildAccountCards(
             tierName: trackedQuota.tierName || trackedQuota.tier || null,
             resetTime: bottleneckModel?.resetTime || '',
             isError: trackedQuota.isError || trackedQuota.isForbidden,
-            errorMessage: trackedQuota.errorMessage || (trackedQuota.isForbidden ? 'Access forbidden' : ''),
+            needsVerification: needsVerify,
+            statusBadge: remoteBadge,
+            errorMessage: remoteErrorMsg,
             validationUrl: trackedQuota.validationUrl,
+            learnMoreUrl: trackedQuota.learnMoreUrl,
             selectedModels: [],
             isLocal: false,
             aiCredits: null,

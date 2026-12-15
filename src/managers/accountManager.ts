@@ -11,6 +11,7 @@ const log = createLogger('AccountManager');
 export class AccountManager {
     private accounts: TrackedAccount[] = [];
     private quotaCache = new Map<string, AccountQuota>();
+    private readonly aicodeScopeCache = new Map<string, boolean>();
 
     private _onDidChange = new vscode.EventEmitter<void>();
     public readonly onDidChange = this._onDidChange.event;
@@ -21,6 +22,7 @@ export class AccountManager {
     constructor(private readonly context: vscode.ExtensionContext) {}
 
     getAuthService(): GoogleAuthService { return this.authService; }
+    getQuotaApi(): QuotaApiService { return this.quotaApi; }
 
     // --- Lifecycle ---
 
@@ -100,9 +102,31 @@ export class AccountManager {
 
     // --- Private ---
 
+    private async checkMissingAicodeScope(accessToken: string): Promise<boolean> {
+        if (!accessToken) return false;
+        if (this.aicodeScopeCache.has(accessToken)) {
+            return !this.aicodeScopeCache.get(accessToken)!;
+        }
+        try {
+            const hasScope = await this.authService.hasAicodeScope(accessToken);
+            if (hasScope === null) return false;
+            if (this.aicodeScopeCache.size >= 60) {
+                const oldestKey = this.aicodeScopeCache.keys().next().value;
+                if (oldestKey !== undefined) this.aicodeScopeCache.delete(oldestKey);
+            }
+            this.aicodeScopeCache.set(accessToken, hasScope);
+            return !hasScope;
+        } catch {
+            return false;
+        }
+    }
+
     private async refreshSingleQuota(account: TrackedAccount): Promise<AccountQuota> {
         const tokens = await this.getValidTokens(account.email);
-        const result = await this.quotaApi.fetchRemoteQuota(tokens.access_token);
+        const [result, missingAicodeScope] = await Promise.all([
+            this.quotaApi.fetchRemoteQuota(tokens.access_token),
+            this.checkMissingAicodeScope(tokens.access_token),
+        ]);
 
         const quota: AccountQuota = {
             account,
@@ -111,9 +135,13 @@ export class AccountManager {
             tier: result.tier,
             tierName: result.tierName,
             isForbidden: result.isForbidden,
+            needsVerification: result.needsVerification,
+            reasonCode: result.reasonCode,
+            missingAicodeScope,
             isError: result.isError,
             errorMessage: result.errorMessage,
             validationUrl: result.validationUrl,
+            learnMoreUrl: result.learnMoreUrl,
             lastUpdated: Date.now(),
         };
 

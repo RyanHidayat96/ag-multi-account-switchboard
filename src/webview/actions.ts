@@ -41,6 +41,10 @@ export function switchAccount(id: string): void {
     vscode.postMessage({ type: 'switchAccount', accountId: id });
 }
 
+export function verifyAccount(id: string, url: string): void {
+    vscode.postMessage({ type: 'verifyAccount', accountId: id, url });
+}
+
 export function copyToken(id: string): void {
     vscode.postMessage({ type: 'copyToken', accountId: id });
 }

@@ -8,7 +8,7 @@
 import { vscode, wlog, intervalMs, initTimer } from './context';
 import { setupMessageHandler } from './message-handler';
 import {
-    refresh, addAccount, addAccountByToken, removeAccount, switchAccount,
+    refresh, addAccount, addAccountByToken, removeAccount, switchAccount, verifyAccount,
     copyToken, toggleModel, pinModel, doRefresh, doRefreshTokenOnly,
     doRefreshUsage, switchTab, pickInterval, toggleOpen,
 } from './actions';
@@ -64,6 +64,7 @@ const ACTIONS: Record<string, (t: HTMLElement) => void> = {
     'refresh-usage-only':   () => doRefreshUsage(),
     'set-interval':         t => pickInterval(t),
     'switch-account':       t => switchAccount(t.dataset.id!),
+    'verify-account':       t => verifyAccount(t.dataset.id || '', t.dataset.url || ''),
     'copy-token':           t => copyToken(t.dataset.id!),
     'remove-account':       t => removeAccount(t.dataset.id!),
     'toggle-open':          t => toggleOpen(t),

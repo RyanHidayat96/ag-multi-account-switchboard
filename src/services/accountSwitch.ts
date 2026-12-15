@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { GoogleAuthService } from './googleAuth';
-import { SwitchAccountOptions, USSApi } from '../types';
+import { QuotaApiService } from './quotaApi';
+import { SwitchAccountOptions, SwitchAccountResult, USSApi } from '../types';
 import { getUSS } from '../utils/uss';
 import {
     encodeString, encodeVarintField,
@@ -47,6 +48,7 @@ const log = createLogger('AccountSwitch');
 export class AccountSwitchService {
 
     private readonly authService: GoogleAuthService;
+    private readonly quotaApi = new QuotaApiService();
 
     // Proactive Token Renewal state
     private renewalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,7 +91,7 @@ export class AccountSwitchService {
         log.info('Token renewal stopped');
     }
 
-    async switchAccount(opts: SwitchAccountOptions): Promise<{ confirmed: boolean }> {
+    async switchAccount(opts: SwitchAccountOptions): Promise<SwitchAccountResult> {
         const { email, name, accessToken, refreshToken, expiryTimestamp } = opts;
 
         // Bump generation FIRST — aborts any in-flight polling from previous switch
@@ -118,7 +120,7 @@ export class AccountSwitchService {
                         `❌ ${email}: token ditolak Google (invalid_grant) — akun ini sudah logout/revoked. ` +
                         `Hapus lalu Add Account ulang sebelum switch.`,
                     );
-                    return { confirmed: false };
+                    return { confirmed: false, aborted: true };
                 }
                 log.warn('pre-flight refresh failed (non-fatal, using stored token):', msg);
             }
@@ -134,7 +136,32 @@ export class AccountSwitchService {
                     `Antigravity started requiring the "aicode" scope. Remove this account and ` +
                     `add it again (Add Account) so Google grants the new scope.`,
                 );
-                return { confirmed: false };
+                return { confirmed: false, aborted: true };
+            }
+
+            // 0b2. PRE-FLIGHT ELIGIBILITY / VERIFICATION CHECK — check loadCodeAssist
+            //      BEFORE signing out or touching keyring/USS/hub so an account
+            //      blocked by VALIDATION_REQUIRED leaves the current session intact.
+            try {
+                const eligibility = await this.quotaApi.checkAccountEligibility(effectiveAccess);
+                if (!eligibility.eligible) {
+                    log.warn(
+                        `refusing switch to ${email}: eligibility blocked ` +
+                        `(reason=${eligibility.reasonCode || 'unknown'}, hasUrl=${!!eligibility.validationUrl})`,
+                    );
+                    return {
+                        confirmed: false,
+                        aborted: true,
+                        blocked: true,
+                        needsVerification: eligibility.needsVerification,
+                        reasonCode: eligibility.reasonCode,
+                        errorMessage: eligibility.message,
+                        validationUrl: eligibility.validationUrl,
+                        learnMoreUrl: eligibility.learnMoreUrl,
+                    };
+                }
+            } catch (eligErr: any) {
+                log.warn('pre-flight eligibility check failed (non-fatal, continuing):', eligErr?.message || eligErr);
             }
 
             // 0c. SIGN OUT CURRENT SESSION (2.x IDE) — Antigravity's sidebar webview
@@ -146,7 +173,7 @@ export class AccountSwitchService {
             const uss = getUSS();
             if (!uss) {
                 vscode.window.showErrorMessage('antigravityUnifiedStateSync API not available.');
-                return { confirmed: false };
+                return { confirmed: false, aborted: true };
             }
 
             // 1. Instant name/email display via USS
@@ -196,7 +223,7 @@ export class AccountSwitchService {
                         `Antigravity started requiring the "aicode" scope. Remove this account and ` +
                         `add it again (Add Account) so Google grants the new scope.`,
                     );
-                    return { confirmed: false };
+                    return { confirmed: false, aborted: true };
                 }
                 if (hubSync.error) {
                     log.warn(`hub sync incomplete: ${hubSync.error}`);

@@ -50,9 +50,13 @@ export interface AccountQuota {
     tier: string | null;
     tierName: string | null;
     isForbidden: boolean;
+    needsVerification?: boolean;
+    reasonCode?: string;
+    missingAicodeScope?: boolean;
     isError: boolean;
     errorMessage?: string;
     validationUrl?: string;
+    learnMoreUrl?: string;
     lastUpdated: number;
 }
 
@@ -63,6 +67,30 @@ export interface ServerInfo {
     protocol: 'http' | 'https';
     /** HTTPS server port for cascade trajectory endpoints (differs from extension_server_port) */
     httpsPort?: number;
+}
+
+/** Pre-flight account eligibility / verification status from loadCodeAssist */
+export interface AccountEligibility {
+    eligible: boolean;
+    needsVerification: boolean;
+    reasonCode?: string;
+    message?: string;
+    validationUrl?: string;
+    learnMoreUrl?: string;
+}
+
+/** Result of programmatic IDE account switch */
+export interface SwitchAccountResult {
+    confirmed: boolean;
+    /** True when switch stopped during pre-flight BEFORE touching the active session */
+    aborted?: boolean;
+    /** True when target account is blocked by Google eligibility/verification */
+    blocked?: boolean;
+    needsVerification?: boolean;
+    reasonCode?: string;
+    errorMessage?: string;
+    validationUrl?: string;
+    learnMoreUrl?: string;
 }
 
 /** Options for programmatic IDE account switching */
@@ -83,6 +111,14 @@ export interface ModelCard {
     pct: number;
     resetTime: string;
     isLocal: boolean;
+}
+
+export type AccountStatusKind = 'verify' | 'reauth' | 'scope' | 'blocked' | 'exhausted' | 'error';
+
+export interface AccountStatusBadge {
+    kind: AccountStatusKind;
+    label: string;
+    detail: string;
 }
 
 /**
@@ -106,8 +142,11 @@ export interface AccountCard {
     flowCreditsMax: number | null;
     resetTime: string;
     isError: boolean;
+    needsVerification?: boolean;
+    statusBadge?: AccountStatusBadge;
     errorMessage?: string;
     validationUrl?: string;
+    learnMoreUrl?: string;
     selectedModels: string[];   // status bar toggles (only relevant for local)
     isLocal: boolean;
     /** True during account switch — LS hasn't adopted new identity yet */
@@ -185,9 +224,12 @@ export interface QuotaResult {
     tier: string | null;
     tierName: string | null;
     isForbidden: boolean;
+    needsVerification?: boolean;
+    reasonCode?: string;
     isError: boolean;
     errorMessage?: string;
     validationUrl?: string;
+    learnMoreUrl?: string;
 }
 
 // ==================== Local Quota Types ====================

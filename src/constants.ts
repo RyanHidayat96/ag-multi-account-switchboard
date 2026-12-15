@@ -50,8 +50,8 @@ export const QUOTA_SUMMARY_ENDPOINTS = [
 ];
 
 export const LOAD_CODE_ASSIST_ENDPOINTS = [
-    'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
     'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+    'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
 ];
 
 // Optional display name overrides for known model slugs.

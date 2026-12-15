@@ -539,7 +539,7 @@ export class QuotaManager {
     }
 
     /** Switch the active IDE account to a tracked account */
-    async switchAccount(accountId: string): Promise<void> {
+    async switchAccount(accountId: string, skipConfirm = false): Promise<void> {
         const account = this.accountManager.getAccounts().find(a => a.id === accountId);
         if (!account) {
             vscode.window.showErrorMessage('Account not found');
@@ -552,10 +552,12 @@ export class QuotaManager {
             return;
         }
 
-        const confirm = await vscode.window.showWarningMessage(
-            `Switch IDE account to ${account.email}?`, { modal: true }, 'Switch',
-        );
-        if (confirm !== 'Switch') return;
+        if (!skipConfirm) {
+            const confirm = await vscode.window.showWarningMessage(
+                `Switch IDE account to ${account.email}?`, { modal: true }, 'Switch',
+            );
+            if (confirm !== 'Switch') return;
+        }
 
         // Abort previous switch (double-click protection)
         this.switchController?.abort();
@@ -573,6 +575,24 @@ export class QuotaManager {
                 email: account.email, name: account.name, accessToken: tokens.access_token,
                 refreshToken: tokens.refresh_token, expiryTimestamp: tokens.expiry_timestamp,
             });
+            if (result.blocked) {
+                log.warn(`switchAccount: blocked pre-flight for ${account.email} (${result.reasonCode || 'unknown'})`);
+                this.switchController = null;
+                void this.refresh();
+                await this.promptVerificationFlow(
+                    account.id,
+                    account.email,
+                    result.validationUrl,
+                    result.errorMessage,
+                    result.learnMoreUrl,
+                    false,
+                );
+                return;
+            }
+            if (result.aborted) {
+                log.info(`switchAccount: aborted pre-flight for ${account.email}`);
+                return;
+            }
             if (result.confirmed) {
                 this.lastActiveEmail = account.email;
                 log.info(`switchAccount: confirmed ${account.email}`);
@@ -602,6 +622,109 @@ export class QuotaManager {
             }
         } finally {
             this.switchController = null;
+        }
+    }
+
+    /** Trigger account verification in browser + offer immediate post-verify Check & Switch */
+    async verifyAccount(accountId?: string, knownUrl?: string): Promise<void> {
+        const account = accountId
+            ? this.accountManager.getAccounts().find(a => a.id === accountId)
+            : undefined;
+        const cached = accountId ? this.accountManager.getQuotaCache().get(accountId) : undefined;
+
+        let url = knownUrl && /^https:\/\//i.test(knownUrl.trim()) ? knownUrl.trim() : undefined;
+        if (!url && cached?.validationUrl && /^https:\/\//i.test(cached.validationUrl)) {
+            url = cached.validationUrl;
+        }
+        let message = cached?.errorMessage;
+        let learnMoreUrl = cached?.learnMoreUrl;
+
+        if (!url && account) {
+            const tokens = await this.accountManager.getValidTokensForAccount(account.email, true);
+            if (!tokens) {
+                vscode.window.showErrorMessage(`No valid tokens for ${account.email}. Please re-add the account.`);
+                return;
+            }
+            const eligibility = await this.accountManager.getQuotaApi().checkAccountEligibility(tokens.access_token);
+            if (eligibility.eligible) {
+                void this.refresh();
+                const pick = await vscode.window.showInformationMessage(
+                    `✅ ${account.email} sudah terverifikasi dan siap digunakan!`,
+                    'Switch Now',
+                    'Refresh',
+                );
+                if (pick === 'Switch Now') {
+                    await this.switchAccount(account.id, true);
+                }
+                return;
+            }
+            url = eligibility.validationUrl;
+            message = eligibility.message || message;
+            learnMoreUrl = eligibility.learnMoreUrl || learnMoreUrl;
+        }
+
+        await this.promptVerificationFlow(account?.id, account?.email, url, message, learnMoreUrl, true);
+    }
+
+    private async promptVerificationFlow(
+        accountId: string | undefined,
+        email: string | undefined,
+        validationUrl: string | undefined,
+        errorMessage: string | undefined,
+        learnMoreUrl: string | undefined,
+        openImmediately: boolean,
+    ): Promise<void> {
+        const safeUrl = validationUrl && /^https:\/\//i.test(validationUrl.trim()) ? validationUrl.trim() : undefined;
+        const safeLearnMore = learnMoreUrl && /^https:\/\//i.test(learnMoreUrl.trim()) ? learnMoreUrl.trim() : undefined;
+
+        const showPostVerifyActions = () => {
+            const buttons = accountId ? ['Check & Switch', 'Refresh', 'Re-login'] : ['Refresh', 'Re-login'];
+            void vscode.window.showInformationMessage(
+                `Selesaikan verifikasi ${email || 'akun'} di browser, lalu klik 'Check & Switch' untuk langsung pakai tanpa login manual.`,
+                ...buttons,
+            ).then(async (choice) => {
+                if (choice === 'Check & Switch' && accountId) {
+                    await this.switchAccount(accountId, true);
+                } else if (choice === 'Refresh') {
+                    await this.refresh();
+                } else if (choice === 'Re-login') {
+                    await vscode.commands.executeCommand('ag.addAccount');
+                }
+            });
+        };
+
+        if (safeUrl) {
+            if (openImmediately) {
+                await vscode.env.openExternal(vscode.Uri.parse(safeUrl));
+                showPostVerifyActions();
+                return;
+            }
+
+            const buttons = ['Verify in Browser', ...(safeLearnMore ? ['FAQ / Learn More'] : []), 'Re-login'];
+            const pick = await vscode.window.showWarningMessage(
+                `⚠️ ${email || 'Akun'} perlu verifikasi Google terlebih dahulu. ${errorMessage || 'Sesi aktif saat ini tetap aman.'}`,
+                ...buttons,
+            );
+            if (pick === 'Verify in Browser') {
+                await vscode.env.openExternal(vscode.Uri.parse(safeUrl));
+                showPostVerifyActions();
+            } else if (pick === 'FAQ / Learn More' && safeLearnMore) {
+                await vscode.env.openExternal(vscode.Uri.parse(safeLearnMore));
+            } else if (pick === 'Re-login') {
+                await vscode.commands.executeCommand('ag.addAccount');
+            }
+            return;
+        }
+
+        const fallbackButtons = [...(safeLearnMore ? ['Learn More'] : []), 'Re-login'];
+        const pick = await vscode.window.showWarningMessage(
+            `⚠️ ${email || 'Akun'} diblokir/perlu verifikasi: ${errorMessage || 'Silakan verifikasi akun Google terlebih dahulu.'}`,
+            ...fallbackButtons,
+        );
+        if (pick === 'Learn More' && safeLearnMore) {
+            await vscode.env.openExternal(vscode.Uri.parse(safeLearnMore));
+        } else if (pick === 'Re-login') {
+            await vscode.commands.executeCommand('ag.addAccount');
         }
     }
 

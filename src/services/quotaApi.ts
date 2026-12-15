@@ -4,21 +4,203 @@ import {
     LOAD_CODE_ASSIST_ENDPOINTS, MODEL_DISPLAY_NAMES, USER_AGENT,
     DEFAULT_LS_VERSION, DEFAULT_AGY_CL,
 } from '../constants';
-import { QuotaModel, QuotaResult, QuotaSummaryGroup, HttpError } from '../types';
+import { QuotaModel, QuotaResult, QuotaSummaryGroup, AccountEligibility, HttpError } from '../types';
 import { cleanModelDisplayName } from '../shared/helpers';
 import { collectBody } from '../utils/http';
 import { parseQuotaSummary } from '../utils/lsTypes';
 import { findLiveHub } from './standaloneAuth';
+
+function sanitizeHttpsUrl(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    const trimmed = raw.trim();
+    return /^https:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
+export interface RpcValidationInfo {
+    message?: string;
+    reasonCode?: string;
+    validationUrl?: string;
+    learnMoreUrl?: string;
+    needsVerification: boolean;
+}
+
+export function extractValidationFromRpcError(errObj: any): RpcValidationInfo {
+    const errDetails: any[] = Array.isArray(errObj?.details) ? errObj.details : [];
+    const errorInfo = errDetails.find((d: any) => typeof d?.['@type'] === 'string' && d['@type'].includes('ErrorInfo'));
+    const helpInfo = errDetails.find((d: any) => typeof d?.['@type'] === 'string' && d['@type'].includes('Help'));
+
+    const meta = errorInfo?.metadata && typeof errorInfo.metadata === 'object' ? errorInfo.metadata : {};
+    const reasonCode = typeof errorInfo?.reason === 'string' && errorInfo.reason.trim()
+        ? errorInfo.reason.trim()
+        : undefined;
+
+    let validationUrl = sanitizeHttpsUrl(meta.validation_url ?? meta.validationUrl);
+    let learnMoreUrl = sanitizeHttpsUrl(meta.validation_learn_more_url ?? meta.validationLearnMoreUrl);
+
+    const links: any[] = Array.isArray(helpInfo?.links) ? helpInfo.links : [];
+    if (!validationUrl && links.length > 0) {
+        const verifyLink = links.find((l: any) => /verif|validat/i.test(String(l?.description || ''))) || links[0];
+        validationUrl = sanitizeHttpsUrl(verifyLink?.url);
+    }
+    if (!learnMoreUrl && links.length > 0) {
+        const faqLink = links.find((l: any) => {
+            const url = sanitizeHttpsUrl(l?.url);
+            return !!url && url !== validationUrl && /faq|learn|help/i.test(String(l?.description || ''));
+        }) || links.find((l: any) => {
+            const url = sanitizeHttpsUrl(l?.url);
+            return !!url && url !== validationUrl;
+        });
+        learnMoreUrl = sanitizeHttpsUrl(faqLink?.url);
+    }
+
+    const rawMsg = meta.validation_error_message ?? meta.validationErrorMessage ?? errObj?.message;
+    const message = typeof rawMsg === 'string' && rawMsg.trim() ? rawMsg.trim() : undefined;
+    const needsVerification = reasonCode === 'VALIDATION_REQUIRED' || !!validationUrl;
+
+    return { message, reasonCode, validationUrl, learnMoreUrl, needsVerification };
+}
+
+export function parseLoadCodeAssistEligibility(res: any): {
+    projectId: string;
+    tier: string | null;
+    tierName: string | null;
+    hasProjectId: boolean;
+    eligibility: AccountEligibility;
+} {
+    const rawProjectId = typeof res?.cloudaicompanionProject === 'string' ? res.cloudaicompanionProject.trim() : '';
+    const hasProjectId = !!rawProjectId;
+    const tier: string | null = res?.paidTier?.id || res?.currentTier?.id || null;
+    const tierName: string | null = res?.paidTier?.name || res?.currentTier?.name || null;
+
+    const pve = res?.projectValidationError;
+    if (pve && typeof pve === 'object' && (
+        pve.message ||
+        (typeof pve.code === 'number' && pve.code !== 0) ||
+        (Array.isArray(pve.details) && pve.details.length > 0)
+    )) {
+        const parsed = extractValidationFromRpcError(pve);
+        return {
+            projectId: rawProjectId,
+            tier,
+            tierName,
+            hasProjectId,
+            eligibility: {
+                eligible: false,
+                needsVerification: parsed.needsVerification,
+                reasonCode: parsed.reasonCode,
+                message: parsed.message || 'Further action is required to use Antigravity',
+                validationUrl: parsed.validationUrl,
+                learnMoreUrl: parsed.learnMoreUrl,
+            },
+        };
+    }
+
+    const rawIneligible: any[] = Array.isArray(res?.ineligibleTiers) ? res.ineligibleTiers : [];
+    if (rawIneligible.length > 0) {
+        const normalized = rawIneligible
+            .filter((t: any) => t && typeof t === 'object')
+            .map((t: any) => ({
+                reasonCode: typeof (t.reasonCode ?? t.reason_code) === 'string'
+                    ? String(t.reasonCode ?? t.reason_code).trim()
+                    : undefined,
+                reasonMessage: typeof (t.reasonMessage ?? t.reason_message) === 'string'
+                    ? String(t.reasonMessage ?? t.reason_message).trim()
+                    : undefined,
+                validationErrorMessage: typeof (t.validationErrorMessage ?? t.validation_error_message) === 'string'
+                    ? String(t.validationErrorMessage ?? t.validation_error_message).trim()
+                    : undefined,
+                validationUrl: sanitizeHttpsUrl(t.validationUrl ?? t.validation_url),
+                learnMoreUrl: sanitizeHttpsUrl(t.validationLearnMoreUrl ?? t.validation_learn_more_url),
+            }));
+
+        const validationEntry = normalized.find(t => t.reasonCode === 'VALIDATION_REQUIRED' || !!t.validationUrl);
+        const hasActiveTier = !!(res?.currentTier || res?.paidTier);
+        const blocked = (!hasActiveTier && normalized.length > 0) ||
+            (!hasProjectId && !!validationEntry && (validationEntry.reasonCode === 'VALIDATION_REQUIRED' || !!validationEntry.validationUrl));
+
+        if (blocked && normalized.length > 0) {
+            const entry = validationEntry || normalized[0];
+            return {
+                projectId: rawProjectId,
+                tier,
+                tierName,
+                hasProjectId,
+                eligibility: {
+                    eligible: false,
+                    needsVerification: entry.reasonCode === 'VALIDATION_REQUIRED' || !!entry.validationUrl,
+                    reasonCode: entry.reasonCode,
+                    message: entry.validationErrorMessage || entry.reasonMessage || 'Further action is required to use Antigravity',
+                    validationUrl: entry.validationUrl,
+                    learnMoreUrl: entry.learnMoreUrl,
+                },
+            };
+        }
+    }
+
+    return {
+        projectId: rawProjectId,
+        tier,
+        tierName,
+        hasProjectId,
+        eligibility: { eligible: true, needsVerification: false },
+    };
+}
 
 export class QuotaApiService {
 
     /** Timeout for Google Cloud quota API requests */
     private static readonly CLOUD_API_TIMEOUT_MS = 25_000;
 
+    /** Check whether an account can use Antigravity or is blocked by Google verification */
+    async checkAccountEligibility(accessToken: string): Promise<AccountEligibility> {
+        try {
+            const info = await this.loadProjectInfo(accessToken);
+            if (!info.eligibility.eligible) {
+                return info.eligibility;
+            }
+            if (!info.tier && !info.hasProjectId) {
+                const probe = await this.postWithFallback(
+                    FETCH_AVAILABLE_MODELS_ENDPOINTS,
+                    { project: info.projectId || 'cloudaicompanion-enterprise' },
+                    accessToken,
+                );
+                if (probe.forbidden) {
+                    return {
+                        eligible: false,
+                        needsVerification: !!probe.forbidden.needsVerification,
+                        reasonCode: probe.forbidden.needsVerification ? 'VALIDATION_REQUIRED' : undefined,
+                        message: probe.forbidden.errorMessage,
+                        validationUrl: probe.forbidden.validationUrl,
+                        learnMoreUrl: probe.forbidden.learnMoreUrl,
+                    };
+                }
+            }
+            return { eligible: true, needsVerification: false };
+        } catch {
+            // Fail open on transient network failures so switching isn't blocked by brief glitches
+            return { eligible: true, needsVerification: false };
+        }
+    }
+
     /** Fetch quota for a remote account using its access token */
     async fetchRemoteQuota(accessToken: string): Promise<QuotaResult> {
-        // 1. Get tier info and projectId
-        const { projectId, tier, tierName } = await this.loadProjectInfo(accessToken);
+        // 1. Get tier info, projectId, and eligibility
+        const { projectId, tier, tierName, eligibility } = await this.loadProjectInfo(accessToken);
+        if (!eligibility.eligible) {
+            return {
+                models: [],
+                quotaGroups: [],
+                tier,
+                tierName,
+                isForbidden: true,
+                needsVerification: eligibility.needsVerification,
+                reasonCode: eligibility.reasonCode,
+                isError: false,
+                errorMessage: eligibility.message || 'Account verification required',
+                validationUrl: eligibility.validationUrl,
+                learnMoreUrl: eligibility.learnMoreUrl,
+            };
+        }
 
         // 2. Fetch available models + multi-window quota summary in parallel
         const [availRes, quotaGroups] = await Promise.all([
@@ -68,7 +250,7 @@ export class QuotaApiService {
         endpoints: string[],
         body: any,
         accessToken: string,
-    ): Promise<{ data?: any; forbidden?: Pick<QuotaResult, 'models' | 'isForbidden' | 'isError' | 'errorMessage' | 'validationUrl'> }> {
+    ): Promise<{ data?: any; forbidden?: Pick<QuotaResult, 'models' | 'isForbidden' | 'needsVerification' | 'reasonCode' | 'isError' | 'errorMessage' | 'validationUrl' | 'learnMoreUrl'> }> {
         for (const ep of endpoints) {
             try {
                 const data = await this.postJson(ep, body, accessToken);
@@ -76,21 +258,18 @@ export class QuotaApiService {
             } catch (e) {
                 if (e instanceof HttpError) {
                     if (e.statusCode === 403) {
-                        const errBody = e.responseBody;
-                        let msg = 'Access forbidden';
-                        let valUrl: string | undefined = undefined;
-                        if (errBody?.error) {
-                            const errDetails = errBody.error.details || [];
-                            const errorInfo = errDetails.find((d: any) => d['@type']?.includes('ErrorInfo'));
-                            const helpInfo = errDetails.find((d: any) => d['@type']?.includes('Help'));
-                            msg = errorInfo?.metadata?.validation_error_message
-                                || errBody.error.message
-                                || 'Access forbidden';
-                            valUrl = errorInfo?.metadata?.validation_url
-                                || helpInfo?.links?.[0]?.url;
-                        }
+                        const extracted = extractValidationFromRpcError(e.responseBody?.error);
                         return {
-                            forbidden: { models: [], isForbidden: true, isError: false, errorMessage: msg, validationUrl: valUrl },
+                            forbidden: {
+                                models: [],
+                                isForbidden: true,
+                                needsVerification: extracted.needsVerification,
+                                reasonCode: extracted.reasonCode,
+                                isError: false,
+                                errorMessage: extracted.message || 'Access forbidden',
+                                validationUrl: extracted.validationUrl,
+                                learnMoreUrl: extracted.learnMoreUrl,
+                            },
                         };
                     }
                     if (e.statusCode === 401) throw e;
@@ -102,21 +281,48 @@ export class QuotaApiService {
         return {};
     }
 
-    private async loadProjectInfo(accessToken: string): Promise<{ projectId: string; tier: string | null; tierName: string | null }> {
-        let projectId = 'cloudaicompanion-enterprise';
-        let tier: string | null = null;
-        let tierName: string | null = null;
-
+    private async loadProjectInfo(accessToken: string): Promise<{
+        projectId: string;
+        tier: string | null;
+        tierName: string | null;
+        hasProjectId: boolean;
+        eligibility: AccountEligibility;
+    }> {
         for (const ep of LOAD_CODE_ASSIST_ENDPOINTS) {
             try {
-                const res = await this.postJson(ep, { metadata: { ideType: 'ANTIGRAVITY' } }, accessToken);
-                projectId = res.cloudaicompanionProject || projectId;
-                tier = res.paidTier?.id || res.currentTier?.id || null;
-                tierName = res.paidTier?.name || res.currentTier?.name || null;
-                break;
+                const res = await this.postJson(
+                    ep,
+                    { metadata: { ideType: 'ANTIGRAVITY' }, mode: 'FULL_ELIGIBILITY_CHECK' },
+                    accessToken,
+                );
+                const parsed = parseLoadCodeAssistEligibility(res);
+                return {
+                    projectId: parsed.projectId || (parsed.eligibility.eligible ? 'cloudaicompanion-enterprise' : ''),
+                    tier: parsed.tier,
+                    tierName: parsed.tierName,
+                    hasProjectId: parsed.hasProjectId,
+                    eligibility: parsed.eligibility,
+                };
             } catch (e) {
                 if (e instanceof HttpError) {
                     if (e.statusCode === 401) throw e;
+                    if (e.statusCode === 403) {
+                        const extracted = extractValidationFromRpcError(e.responseBody?.error);
+                        return {
+                            projectId: '',
+                            tier: null,
+                            tierName: null,
+                            hasProjectId: false,
+                            eligibility: {
+                                eligible: false,
+                                needsVerification: extracted.needsVerification,
+                                reasonCode: extracted.reasonCode,
+                                message: extracted.message || 'Further action is required to use Antigravity',
+                                validationUrl: extracted.validationUrl,
+                                learnMoreUrl: extracted.learnMoreUrl,
+                            },
+                        };
+                    }
                     if (e.statusCode === 429 || e.statusCode >= 500) continue;
                     break;
                 }
@@ -124,7 +330,13 @@ export class QuotaApiService {
             }
         }
 
-        return { projectId, tier, tierName };
+        return {
+            projectId: 'cloudaicompanion-enterprise',
+            tier: null,
+            tierName: null,
+            hasProjectId: false,
+            eligibility: { eligible: true, needsVerification: false },
+        };
     }
 
     /**

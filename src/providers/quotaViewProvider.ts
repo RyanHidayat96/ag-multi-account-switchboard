@@ -98,6 +98,10 @@ export class QuotaViewProvider implements vscode.WebviewViewProvider {
                     this.quotaManager.switchAccount(msg.accountId).catch(e =>
                         log.error('switchAccount unhandled:', e?.message || e));
                     break;
+                case 'verifyAccount':
+                    this.quotaManager.verifyAccount(msg.accountId, msg.url).catch(e =>
+                        log.error('verifyAccount unhandled:', e?.message || e));
+                    break;
                 case 'copyToken':
                     this.quotaManager.copyToken(msg.accountId);
                     break;
@@ -117,8 +121,8 @@ export class QuotaViewProvider implements vscode.WebviewViewProvider {
                     if (this.convGuard) this.convGuard.dismiss();
                     break;
                 case 'openUrl':
-                    if (msg.url) {
-                        vscode.env.openExternal(vscode.Uri.parse(msg.url));
+                    if (msg.url && /^https:\/\//i.test(String(msg.url))) {
+                        vscode.env.openExternal(vscode.Uri.parse(String(msg.url)));
                     }
                     break;
             }
