@@ -121,7 +121,9 @@ export function renderAll(cards: any[], pinnedModels: Record<string, string>): v
         const transitionBadge = a.isTransitioning && a.pendingEmail
             ? '<span class="transition-tag">→ ' + a.pendingEmail + '</span>'
             : '';
-        const tierBadge = a.tierName ? '<span class="tier-tag">' + shortTierName(a.tierName) + '</span>' : '';
+        const tierBadge = a.tierName
+            ? '<span class="tier-tag" title="' + escHtml(a.tierName) + '">' + escHtml(shortTierName(a.tierName)) + '</span>'
+            : '';
         const statusBadgeHtml = badge
             ? '<span class="status-tag status-' + escHtml(badge.kind) + '" title="' + escHtml(badge.detail || '') + '">' + escHtml(badge.label) + '</span>'
             : '';

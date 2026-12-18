@@ -69,9 +69,9 @@ export const MODEL_DISPLAY_NAMES: Record<string, string> = {
 export const SECRETS_PREFIX = 'ag.account.';
 export const ACCOUNTS_LIST_KEY = 'ag.trackedAccounts';
 
-// Build baseline for Antigravity IDE v1.13.0 / agy v1.5.20 / lsVersion 2.36.0
-export const DEFAULT_LS_VERSION = '2.36.0';
-export const DEFAULT_AGY_CL = '1031873201';
+// Build baseline for Antigravity IDE v1.14.0 / agy v1.6.0 / lsVersion 2.41.2
+export const DEFAULT_LS_VERSION = '2.41.2';
+export const DEFAULT_AGY_CL = '1046865824';
 
 // User-Agent for API requests (must match agy --hub format so backend returns Gemini 4 / full model catalog)
 export const USER_AGENT = `antigravity/hub/${DEFAULT_LS_VERSION} (aidev_client; os_type=windows; arch=amd64; cl=${DEFAULT_AGY_CL})`;
