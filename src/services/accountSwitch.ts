@@ -11,7 +11,7 @@ import { createLogger } from '../utils/logger';
 import { dbExec } from '../shared/db';
 import { findLSEndpoints, loadLSCert, callLSEndpoint, LsEndpoint } from '../utils/lsClient';
 import { LS_SERVICE_PATH, RENEWAL_RETRY_DELAY_MS } from '../constants';
-import { applyAccountToHub, findLiveHub, isHubAuthenticated } from './standaloneAuth';
+import { applyAccountToHub, findLiveHub, isHubAuthenticated, readActiveStandaloneToken } from './standaloneAuth';
 
 const log = createLogger('AccountSwitch');
 
@@ -79,15 +79,27 @@ export class AccountSwitchService {
         this.authService = authService;
     }
 
-    /** Clean up the renewal timer on extension deactivation */
-    dispose(): void {
+    getActiveRenewalEmail(): string | null {
+        return this.activeEmail;
+    }
+
+    cancelTokenRenewal(reason?: string): void {
         if (this.renewalTimer) {
             clearTimeout(this.renewalTimer);
             this.renewalTimer = null;
         }
-        this.switchGeneration++; // Abort any running polls
+        const hadActive = !!(this.activeRefreshToken || this.activeEmail);
         this.activeRefreshToken = null;
         this.activeEmail = null;
+        if (hadActive) {
+            log.info(`Token renewal cancelled${reason ? `: ${reason}` : ''}`);
+        }
+    }
+
+    /** Clean up the renewal timer on extension deactivation */
+    dispose(): void {
+        this.cancelTokenRenewal('disposed');
+        this.switchGeneration++; // Abort any running polls
         log.info('Token renewal stopped');
     }
 
@@ -252,8 +264,14 @@ export class AccountSwitchService {
                 log.warn('Email confirmation timed out — LS may not have adopted the new email yet');
             }
 
-            // 9. Schedule proactive token renewal before expiry
-            this.scheduleTokenRenewal(effectiveRefresh, effectiveExpiry, email);
+            // 9. Proactive token renewal — legacy pre-2.x LS only.
+            //    Antigravity 2.x hubs hold refresh_token and auto-refresh in memory;
+            //    background renewal would overwrite keyring and kill hubs across windows.
+            if (findLiveHub()) {
+                this.cancelTokenRenewal('2.x hub auto-refreshes via refresh_token');
+            } else {
+                this.scheduleTokenRenewal(effectiveRefresh, effectiveExpiry, email);
+            }
 
             // 10. Toast reflects actual state — don't mislead the user
             if (result.confirmed || (hubEmail && hubEmail.toLowerCase() === email.toLowerCase())) {
@@ -303,17 +321,27 @@ export class AccountSwitchService {
     }
 
     /**
-     * Execute a single renewal cycle:
-     *   1. Refresh the access_token via Google OAuth2
-     *   2. Push new token to USS (so main process picks it up)
-     *   3. Rewrite ~/.gemini/jetski-standalone-oauth-token + restart the hub
-     *      (post-2.x the hub holds its credential in memory — without this the
-     *      IDE keeps working until expiry, then returns 401 with no recovery)
-     *   4. Call registerGdmUser on all LS (legacy path, still harmless)
-     *   5. Re-schedule for the new token's expiry
+     * Execute a single renewal cycle (legacy pre-2.x LS only):
+     *   1. Abort if a 2.x hub is running (hub auto-refreshes via refresh_token)
+     *   2. Abort if the active standalone credential belongs to another account
+     *   3. Refresh the access_token via Google OAuth2
+     *   4. Push new token to USS (so main process picks it up)
+     *   5. Call registerGdmUser on legacy LS
+     *   6. Re-schedule for the new token's expiry
      */
     private async executeRenewal(): Promise<void> {
         if (!this.activeRefreshToken || !this.activeEmail) return;
+
+        if (findLiveHub()) {
+            this.cancelTokenRenewal('2.x hub active; skipping background renewal');
+            return;
+        }
+
+        const activeCred = await readActiveStandaloneToken().catch(() => null);
+        if (activeCred?.email && activeCred.email.toLowerCase() !== this.activeEmail.toLowerCase()) {
+            this.cancelTokenRenewal(`active credential changed to ${activeCred.email}`);
+            return;
+        }
 
         try {
             const refreshed = await this.authService.refreshAccessToken(this.activeRefreshToken);
@@ -333,21 +361,6 @@ export class AccountSwitchService {
                     tokenType: 'Bearer',
                     isGcpTos: false,
                 });
-            }
-
-            // Post-2.x: the hub caches its credential at startup, so a renewal has
-            // to be pushed the same way a switch is (file + restart).
-            try {
-                const hubSync = await applyAccountToHub({
-                    accessToken: refreshed.access_token,
-                    refreshToken: this.activeRefreshToken,
-                    expiryEpochSeconds: newExpiry,
-                    email: this.activeEmail,
-                });
-                if (hubSync.error) log.warn(`hub renewal sync incomplete: ${hubSync.error}`);
-                else log.info(`hub renew synced for ${this.activeEmail} (restarted=${hubSync.restarted})`);
-            } catch (e: any) {
-                log.warn('hub renewal sync threw (non-fatal):', e?.message);
             }
 
             await this.callRegisterGdmUser(await findLSEndpoints());

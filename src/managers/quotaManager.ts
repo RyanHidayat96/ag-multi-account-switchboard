@@ -399,6 +399,11 @@ export class QuotaManager {
             const activeEmail = activeEmailHint ?? await this.getActiveEmail();
             this.lastActiveEmail = activeEmail;
 
+            const renewalEmail = this.switchService.getActiveRenewalEmail();
+            if (renewalEmail && activeEmail && renewalEmail.toLowerCase() !== activeEmail.toLowerCase()) {
+                this.switchService.cancelTokenRenewal(`active account changed to ${activeEmail}`);
+            }
+
             // Auto-persist active IDE account if not already tracked
             if (activeEmail && !this.accountManager.hasAccount(activeEmail)) {
                 this.ensureActiveAccountSaved(activeEmail).catch(err => {
